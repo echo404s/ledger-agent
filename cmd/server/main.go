@@ -24,7 +24,7 @@ import (
 var version = "dev"
 
 func main() {
-	configPath := flag.String("config", "configs/config.yaml", "path to the YAML configuration file")
+	configPath := flag.String("config", "configs/dev/config.yaml", "path to the YAML configuration file")
 	flag.Parse()
 	if err := run(*configPath); err != nil {
 		slog.Error("server stopped with error", "error", err)

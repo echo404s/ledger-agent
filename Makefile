@@ -1,5 +1,5 @@
 .DEFAULT_GOAL := help
-CONFIG ?= configs/config.yaml
+CONFIG ?= configs/dev/config.yaml
 
 .PHONY: help up down restart logs ps health vet fmt-check build run clean
 
@@ -34,7 +34,7 @@ fmt-check: ## Fail when Go files are not formatted
 build: ## Build the server binary into bin/
 	go build -trimpath -o bin/ledger-agent ./cmd/server
 
-run: build ## Run the server with CONFIG (default: configs/config.yaml)
+run: build ## Run the server with CONFIG (default: configs/dev/config.yaml)
 	./bin/ledger-agent -config $(CONFIG)
 
 clean: ## Stop containers and delete the local database volume

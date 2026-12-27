@@ -8,7 +8,7 @@
 
 ## 一条命令启动
 
-前置条件：已安装带 Compose v2 的 Docker，并确保本机 `8080` 和 `5432` 端口空闲。无需创建环境变量文件，应用使用镜像内的 `configs/config.compose.yaml`。
+前置条件：已安装带 Compose v2 的 Docker，并确保本机 `8080` 和 `5432` 端口空闲。无需创建环境变量文件，应用使用镜像内的 `configs/dev/compose.yaml`。
 
 ```bash
 docker compose up --build --detach --wait
@@ -38,11 +38,16 @@ docker compose down
 
 ## 配置
 
-应用配置只从 YAML 文件读取。程序通过 `-config` 指定文件，默认读取当前目录下的 `configs/config.yaml`。
+应用配置只从 YAML 文件读取，按 `dev`、`test`、`prod` 三套环境存放在 `configs/` 下。程序通过 `-config` 指定文件，默认读取当前目录下的 `configs/dev/config.yaml`。
 
-- `configs/config.yaml`：本机直接运行 Go 二进制时使用，数据库主机为 `127.0.0.1`。
-- `configs/config.compose.yaml`：Docker Compose 使用，数据库主机为 Compose 服务名 `postgres`。
-- `internal/config`：读取单个 YAML 文档，拒绝未知字段和多个文档，再校验全部配置；配置不合法时拒绝启动。
+| 文件 | 环境 | 用途 |
+| --- | --- | --- |
+| `configs/dev/config.yaml` | `development` | 本机直接运行 Go 二进制；HTTP `:8080`，PostgreSQL `127.0.0.1:5432` |
+| `configs/dev/compose.yaml` | `development` | Docker Compose 开发环境；其余参数与开发配置一致，数据库主机为服务名 `postgres` |
+| `configs/test/config.yaml` | `test` | 独立测试环境；HTTP `:8081`，PostgreSQL `127.0.0.1:5433`，数据库名 `ledger_test`，避免与开发数据混用 |
+| `configs/prod/config.yaml` | `production` | 生产模板；JSON 日志、Gin release 模式、较大连接池与 `ssl_mode: require`，部署前必须替换主机和密码占位符 |
+
+`internal/config` 读取单个 YAML 文档，拒绝未知字段和多个文档，再校验全部配置；配置不合法时拒绝启动。
 
 ```yaml
 environment: development
@@ -84,7 +89,7 @@ shutdown_timeout: 10s
 | `database.health_timeout` | 每次就绪探针的查询上限 |
 | `shutdown_timeout` | SIGINT/SIGTERM 后优雅退出上限 |
 
-仓库中的两份 YAML 只保存本地开发凭据，Compose 数据库服务使用同一组本地值。部署时应在仓库外或不会提交的路径准备独立配置，替换数据库密码、限制数据库网络暴露，并按环境设置 TLS 与 `database.ssl_mode`。`configs/*.production.yaml` 和 `configs/*.secret.yaml` 已被 Git 忽略。
+`dev` 配置只保存本地开发凭据，Compose 数据库服务使用同一组本地值。`test` 使用独立端口和数据库名，防止与开发数据混用。`prod/config.yaml` 中的 `database.internal`、`ledger_app`、`REPLACE_WITH_PRODUCTION_SECRET` 都是部署前必须替换的占位符；真实生产配置应放在仓库外或 `.gitignore` 覆盖的 `configs/prod/*.local.yaml`、`configs/prod/*.secret.yaml`。部署时还应限制数据库网络暴露，并按实际 TLS 终止方式设置 `database.ssl_mode`。
 
 ## 启动时发生什么
 
@@ -114,7 +119,7 @@ go vet ./...
 go build -o bin/ledger-agent ./cmd/server
 ```
 
-直接运行默认配置使用 `make run`，等价于 `./bin/ledger-agent -config configs/config.yaml`。使用其他文件时执行 `make run CONFIG=/path/to/config.yaml` 或 `./bin/ledger-agent -config /path/to/config.yaml`。`make help` 可查看构建、格式检查、静态检查、容器启停与健康检查命令。
+直接运行开发配置使用 `make run`，等价于 `./bin/ledger-agent -config configs/dev/config.yaml`。切换环境使用 `make run CONFIG=configs/test/config.yaml` 或 `./bin/ledger-agent -config configs/prod/config.yaml`。`make help` 可查看构建、格式检查、静态检查、容器启停与健康检查命令。
 
 ## CI
 
@@ -144,7 +149,9 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 
 ```text
 cmd/server/              进程入口、启动与优雅退出
-configs/                 本地与 Docker Compose 的 YAML 配置
+configs/dev/             开发环境：本机与 Docker Compose 配置
+configs/test/            独立测试环境配置
+configs/prod/            生产环境模板与本地私有配置位置
 internal/config/         YAML 加载、严格校验与连接串构造
 internal/router/         中间件、路由表与 handler 绑定
 internal/handler/        HTTP 请求响应适配
