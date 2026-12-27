@@ -91,7 +91,7 @@ go build -o bin/ledger-agent ./cmd/server
 数据库迁移测试默认跳过；设置 `TEST_DATABASE_URL` 后运行真实 PostgreSQL 集成测试：
 
 ```bash
-TEST_DATABASE_URL='postgres://ledger:ledger_local_password@127.0.0.1:5432/ledger?sslmode=disable' go test ./internal/migrations -run TestRunAgainstPostgres -v
+TEST_DATABASE_URL='postgres://ledger:ledger_local_password@127.0.0.1:5432/ledger?sslmode=disable' go test ./internal/dao -run TestPostgresMigrate -v
 ```
 
 直接用本机 Go 运行服务：先复制 `.env.example` 为 `.env` 并按需调整，再执行 `make run`。`make help` 可查看构建、测试、容器启停与健康检查命令。
@@ -103,14 +103,32 @@ TEST_DATABASE_URL='postgres://ledger:ledger_local_password@127.0.0.1:5432/ledger
 - `go-quality`：连接临时 PostgreSQL 服务，检查 gofmt、运行 go vet、竞态测试和构建。
 - `compose-smoke`：在全新 GitHub runner 上执行一条命令启动，等待 Compose 健康状态，请求 `/healthz`，随后收集日志并清理。
 
+## 分层设计
+
+依赖方向固定为：
+
+```text
+HTTP 请求 → router → handler → service → dao → PostgreSQL
+```
+
+| 层 | 位置 | 职责 | 不应包含 |
+| --- | --- | --- | --- |
+| Router | `internal/router` | 中间件、URL 与 HTTP 方法、路由到 handler 的绑定 | 业务逻辑、响应结构、数据库访问 |
+| Handler | `internal/handler` | 解析请求、调用 service、映射 HTTP 状态码与响应 JSON | SQL、连接池、直接编排领域规则 |
+| Service | `internal/service` | 应用用例编排、业务规则、超时与策略；通过自己声明的窄接口依赖持久化能力 | Gin 类型、HTTP 状态码、具体数据库驱动 |
+| DAO | `internal/dao` | 连接池、查询、事务、数据库迁移和持久化实现 | HTTP 请求响应、业务用例编排 |
+
+`cmd/server/main.go` 是组合根：创建 `dao.Postgres`，注入 `service.HealthService`，再注入 `handler.HealthHandler` 与 `router.New`。上层只依赖下层能力，DAO 不反向依赖 service 或 handler。各层测试与实现放在同一包内；迁移 SQL 位于 `internal/dao/sql`。
+
 ## 目录
 
 ```text
 cmd/server/              进程入口、启动与优雅退出
 internal/config/         环境变量加载、校验与连接串构造
-internal/database/       PostgreSQL 连接池与健康探针
-internal/migrations/     嵌入式迁移执行器和 SQL
-internal/httpapi/        HTTP 路由与健康端点
+internal/router/         中间件、路由表与 handler 绑定
+internal/handler/        HTTP 请求响应适配
+internal/service/        应用用例编排、超时策略
+internal/dao/            PostgreSQL 连接池、迁移、后续查询与事务
 docs/product-scope.md    产品范围与非目标
 compose.yaml             应用与 PostgreSQL 本地编排
 Dockerfile               多阶段、非 root 运行镜像

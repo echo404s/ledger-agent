@@ -14,9 +14,10 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/echo404/ledger-agent/internal/config"
-	"github.com/echo404/ledger-agent/internal/database"
-	"github.com/echo404/ledger-agent/internal/httpapi"
-	"github.com/echo404/ledger-agent/internal/migrations"
+	"github.com/echo404/ledger-agent/internal/dao"
+	"github.com/echo404/ledger-agent/internal/handler"
+	"github.com/echo404/ledger-agent/internal/router"
+	"github.com/echo404/ledger-agent/internal/service"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -46,30 +47,26 @@ func run() error {
 	appCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	pool, err := database.Open(appCtx, cfg.DB, logger)
+	postgres, err := dao.OpenPostgres(appCtx, cfg.DB, logger)
 	if err != nil {
 		return err
 	}
-	defer pool.Close()
+	defer postgres.Close()
 
 	migrationCtx, cancelMigration := context.WithTimeout(appCtx, cfg.DB.ConnectTimeout)
-	schemaVersion, err := migrations.Run(migrationCtx, pool)
+	schemaVersion, err := postgres.Migrate(migrationCtx)
 	cancelMigration()
 	if err != nil {
 		return fmt.Errorf("run database migrations: %w", err)
 	}
 	logger.Info("database migrations ready", "schema_version", schemaVersion)
 
-	router := httpapi.NewRouter(httpapi.Options{
-		Version: version,
-		Readiness: database.Checker{
-			Pool:    pool,
-			Timeout: cfg.DB.HealthTimeout,
-		},
-	})
+	healthService := service.NewHealthService(postgres, cfg.DB.HealthTimeout)
+	healthHandler := handler.NewHealthHandler(version, healthService)
+	httpRouter := router.New(router.Dependencies{Health: healthHandler})
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           router,
+		Handler:           httpRouter,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,

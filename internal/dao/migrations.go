@@ -1,4 +1,4 @@
-package migrations
+package dao
 
 import (
 	"context"
@@ -31,8 +31,8 @@ type Migration struct {
 	SQL      string
 }
 
-// Load returns embedded migrations in ascending version order.
-func Load() ([]Migration, error) {
+// loadMigrations returns embedded migrations in ascending version order.
+func loadMigrations() ([]Migration, error) {
 	entries, err := fs.ReadDir(migrationFiles, "sql")
 	if err != nil {
 		return nil, fmt.Errorf("read embedded migrations: %w", err)
@@ -77,15 +77,15 @@ func Load() ([]Migration, error) {
 	return migrations, nil
 }
 
-// Run applies all pending migrations in order. Each migration is committed in
-// its own transaction and a PostgreSQL advisory lock serializes replicas.
-func Run(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
-	migrations, err := Load()
+// Migrate applies all pending migrations in order. Each migration is committed
+// in its own transaction and a PostgreSQL advisory lock serializes replicas.
+func (p *Postgres) Migrate(ctx context.Context) (int64, error) {
+	migrations, err := loadMigrations()
 	if err != nil {
 		return 0, err
 	}
 
-	conn, err := pool.Acquire(ctx)
+	conn, err := p.pool.Acquire(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("acquire migration connection: %w", err)
 	}
@@ -185,10 +185,10 @@ func readApplied(ctx context.Context, conn *pgxpool.Conn) (map[int64]appliedMigr
 	return applied, nil
 }
 
-// CurrentVersion returns the highest applied migration version.
-func CurrentVersion(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
+// CurrentSchemaVersion returns the highest applied migration version.
+func (p *Postgres) CurrentSchemaVersion(ctx context.Context) (int64, error) {
 	var version int64
-	if err := pool.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+	if err := p.pool.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
 		return 0, fmt.Errorf("read current schema version: %w", err)
 	}
 	return version, nil

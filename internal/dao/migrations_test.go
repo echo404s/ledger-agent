@@ -1,4 +1,4 @@
-package migrations
+package dao
 
 import (
 	"context"
@@ -13,9 +13,9 @@ import (
 const initialMigrationChecksum = "6e20b649f63a7513715b4a1457de54ef349702e32a08aad308ae17e5ac558ede"
 
 func TestLoadEmbeddedMigrations(t *testing.T) {
-	migrations, err := Load()
+	migrations, err := loadMigrations()
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatalf("loadMigrations: %v", err)
 	}
 	if len(migrations) != 1 {
 		t.Fatalf("len(migrations) = %d, want 1", len(migrations))
@@ -34,7 +34,7 @@ func TestLoadEmbeddedMigrations(t *testing.T) {
 	}
 }
 
-func TestRunAgainstPostgres(t *testing.T) {
+func TestPostgresMigrate(t *testing.T) {
 	databaseURL := os.Getenv("TEST_DATABASE_URL")
 	if databaseURL == "" {
 		t.Skip("TEST_DATABASE_URL is not set; skipping PostgreSQL integration test")
@@ -50,21 +50,22 @@ func TestRunAgainstPostgres(t *testing.T) {
 	if err := pool.Ping(ctx); err != nil {
 		t.Fatalf("ping PostgreSQL: %v", err)
 	}
+	database := &Postgres{pool: pool}
 
-	version, err := Run(ctx, pool)
+	version, err := database.Migrate(ctx)
 	if err != nil {
-		t.Fatalf("first Run: %v", err)
+		t.Fatalf("first Migrate: %v", err)
 	}
 	if version != 1 {
 		t.Fatalf("schema version = %d, want 1", version)
 	}
-	version, err = Run(ctx, pool)
+	version, err = database.Migrate(ctx)
 	if err != nil || version != 1 {
-		t.Fatalf("idempotent Run = (%d, %v), want (1, nil)", version, err)
+		t.Fatalf("idempotent Migrate = (%d, %v), want (1, nil)", version, err)
 	}
-	current, err := CurrentVersion(ctx, pool)
+	current, err := database.CurrentSchemaVersion(ctx)
 	if err != nil || current != 1 {
-		t.Fatalf("CurrentVersion = (%d, %v), want (1, nil)", current, err)
+		t.Fatalf("CurrentSchemaVersion = (%d, %v), want (1, nil)", current, err)
 	}
 	for _, table := range []string{"users", "ledger_entries", "pending_actions", "payment_methods", "categories"} {
 		var exists bool
