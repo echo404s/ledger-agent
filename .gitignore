@@ -2,9 +2,8 @@
 /bin/
 /dist/
 # Local configuration and secrets
-.env
-.env.*
-!.env.example
+configs/*.production.yaml
+configs/*.secret.yaml
 *.pem
 *.key
 

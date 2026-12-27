@@ -8,7 +8,7 @@
 
 ## 一条命令启动
 
-前置条件：已安装带 Compose v2 的 Docker，并确保本机 `8080` 和 `5432` 端口空闲。无需先创建 `.env`，Compose 内置仅用于本地开发的默认值。
+前置条件：已安装带 Compose v2 的 Docker，并确保本机 `8080` 和 `5432` 端口空闲。无需创建环境变量文件，应用使用镜像内的 `configs/config.compose.yaml`。
 
 ```bash
 docker compose up --build --detach --wait
@@ -38,31 +38,58 @@ docker compose down
 
 ## 配置
 
-应用只从环境变量读取配置，不提交密钥。`.env.example` 可作为本地开发模板；Compose 会自动读取同目录 `.env`，没有时使用安全的本地开发默认值。
+应用配置只从 YAML 文件读取。程序通过 `-config` 指定文件，默认读取当前目录下的 `configs/config.yaml`。
 
-| 变量 | 默认值 | 说明 |
-| --- | --- | --- |
-| `APP_ENV` | `development` | `development`、`test` 或 `production`；生产使用 JSON 日志和 Gin release 模式 |
-| `LOG_LEVEL` | `info` | `debug`、`info`、`warn`、`error` |
-| `APP_TIMEZONE` | `Asia/Shanghai` | 业务日期、周、月边界使用的 IANA 时区 |
-| `HTTP_ADDR` | `:8080` | HTTP 监听地址；容器内固定为 `:8080` |
-| `DB_HOST` | `127.0.0.1` | PostgreSQL 主机；Compose 内覆盖为 `postgres` |
-| `DB_PORT` | `5432` | PostgreSQL 端口 |
-| `DB_USER` | `ledger` | 数据库用户 |
-| `DB_PASSWORD` | 无默认值 | 应用要求非空；Compose 本地默认 `ledger_local_password` |
-| `DB_NAME` | `ledger` | 数据库名 |
-| `DB_SSLMODE` | `disable` | PostgreSQL SSL 模式；容器内本地网络使用 `disable` |
-| `DB_MAX_CONNS` | `8` | 连接池最大连接数，范围 1–100 |
-| `DB_CONNECT_TIMEOUT` | `30s` | 启动时等待数据库可用的上限 |
-| `DB_HEALTH_TIMEOUT` | `2s` | 每次健康检查的数据库查询上限 |
-| `SHUTDOWN_TIMEOUT` | `10s` | SIGINT/SIGTERM 后优雅退出上限 |
+- `configs/config.yaml`：本机直接运行 Go 二进制时使用，数据库主机为 `127.0.0.1`。
+- `configs/config.compose.yaml`：Docker Compose 使用，数据库主机为 Compose 服务名 `postgres`。
+- `internal/config`：读取单个 YAML 文档，拒绝未知字段和多个文档，再校验全部配置；配置不合法时拒绝启动。
 
-部署到公网前必须替换默认数据库密码、限制数据库网络暴露，并在 TLS 终止层或数据库支持时启用相应 SSL 配置。
+```yaml
+environment: development
+log_level: info
+timezone: Asia/Shanghai
+
+http:
+  addr: ":8080"
+  read_header_timeout: 5s
+  read_timeout: 15s
+  write_timeout: 30s
+  idle_timeout: 60s
+
+database:
+  host: 127.0.0.1
+  port: 5432
+  user: ledger
+  password: ledger_local_password
+  name: ledger
+  ssl_mode: disable
+  max_connections: 8
+  connect_timeout: 30s
+  health_timeout: 2s
+
+shutdown_timeout: 10s
+```
+
+| 配置项 | 说明 |
+| --- | --- |
+| `environment` | `development`、`test` 或 `production`；生产使用 JSON 日志和 Gin release 模式 |
+| `log_level` | `debug`、`info`、`warn`、`error` |
+| `timezone` | 业务日期、周、月边界使用的 IANA 时区 |
+| `http.addr` | HTTP 监听地址 |
+| `http.read_header_timeout`、`read_timeout`、`write_timeout`、`idle_timeout` | HTTP 服务超时，必须为正时长 |
+| `database.host`、`port`、`user`、`password`、`name` | PostgreSQL 连接信息；密码不能为空 |
+| `database.ssl_mode` | `disable`、`allow`、`prefer`、`require`、`verify-ca` 或 `verify-full` |
+| `database.max_connections` | 连接池最大连接数，范围 1–100 |
+| `database.connect_timeout` | 启动时等待数据库可用的上限 |
+| `database.health_timeout` | 每次就绪探针的查询上限 |
+| `shutdown_timeout` | SIGINT/SIGTERM 后优雅退出上限 |
+
+仓库中的两份 YAML 只保存本地开发凭据，Compose 数据库服务使用同一组本地值。部署时应在仓库外或不会提交的路径准备独立配置，替换数据库密码、限制数据库网络暴露，并按环境设置 TLS 与 `database.ssl_mode`。`configs/*.production.yaml` 和 `configs/*.secret.yaml` 已被 Git 忽略。
 
 ## 启动时发生什么
 
-1. 校验环境变量；配置不合法直接退出。
-2. 建立 PostgreSQL 连接池，在 `DB_CONNECT_TIMEOUT` 内重试连接。
+1. 读取并严格解析 `-config` 指向的 YAML，校验字段、类型和边界；不合法直接退出。
+2. 建立 PostgreSQL 连接池，在 `database.connect_timeout` 内重试连接。
 3. 取得 PostgreSQL advisory lock，按版本执行尚未应用的嵌入式 SQL 迁移，每个迁移各自在事务中提交。
 4. 记录迁移版本并开始监听 HTTP；收到退出信号后停止接收新请求并优雅关闭连接池。
 
@@ -87,7 +114,7 @@ go vet ./...
 go build -o bin/ledger-agent ./cmd/server
 ```
 
-直接用本机 Go 运行服务：先复制 `.env.example` 为 `.env` 并按需调整，再执行 `make run`。`make help` 可查看构建、格式检查、静态检查、容器启停与健康检查命令。
+直接运行默认配置使用 `make run`，等价于 `./bin/ledger-agent -config configs/config.yaml`。使用其他文件时执行 `make run CONFIG=/path/to/config.yaml` 或 `./bin/ledger-agent -config /path/to/config.yaml`。`make help` 可查看构建、格式检查、静态检查、容器启停与健康检查命令。
 
 ## CI
 
@@ -117,7 +144,8 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 
 ```text
 cmd/server/              进程入口、启动与优雅退出
-internal/config/         环境变量加载、校验与连接串构造
+configs/                 本地与 Docker Compose 的 YAML 配置
+internal/config/         YAML 加载、严格校验与连接串构造
 internal/router/         中间件、路由表与 handler 绑定
 internal/handler/        HTTP 请求响应适配
 internal/service/        应用用例编排、超时策略

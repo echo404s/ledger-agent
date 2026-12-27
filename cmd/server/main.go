@@ -3,13 +3,13 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"github.com/gin-gonic/gin"
 
@@ -24,14 +24,16 @@ import (
 var version = "dev"
 
 func main() {
-	if err := run(); err != nil {
+	configPath := flag.String("config", "configs/config.yaml", "path to the YAML configuration file")
+	flag.Parse()
+	if err := run(*configPath); err != nil {
 		slog.Error("server stopped with error", "error", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	cfg, err := config.Load()
+func run(configPath string) error {
+	cfg, err := config.Load(configPath)
 	if err != nil {
 		return fmt.Errorf("load configuration: %w", err)
 	}
@@ -47,13 +49,13 @@ func run() error {
 	appCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	postgres, err := dao.OpenPostgres(appCtx, cfg.DB, logger)
+	postgres, err := dao.OpenPostgres(appCtx, cfg.Database, logger)
 	if err != nil {
 		return err
 	}
 	defer postgres.Close()
 
-	migrationCtx, cancelMigration := context.WithTimeout(appCtx, cfg.DB.ConnectTimeout)
+	migrationCtx, cancelMigration := context.WithTimeout(appCtx, cfg.Database.ConnectTimeout)
 	schemaVersion, err := postgres.Migrate(migrationCtx)
 	cancelMigration()
 	if err != nil {
@@ -61,21 +63,21 @@ func run() error {
 	}
 	logger.Info("database migrations ready", "schema_version", schemaVersion)
 
-	healthService := service.NewHealthService(postgres, cfg.DB.HealthTimeout)
+	healthService := service.NewHealthService(postgres, cfg.Database.HealthTimeout)
 	healthHandler := handler.NewHealthHandler(version, healthService)
 	httpRouter := router.New(router.Dependencies{Health: healthHandler})
 	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
+		Addr:              cfg.HTTP.Addr,
 		Handler:           httpRouter,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
-		IdleTimeout:       60 * time.Second,
+		ReadHeaderTimeout: cfg.HTTP.ReadHeaderTimeout,
+		ReadTimeout:       cfg.HTTP.ReadTimeout,
+		WriteTimeout:      cfg.HTTP.WriteTimeout,
+		IdleTimeout:       cfg.HTTP.IdleTimeout,
 	}
 
 	serverErr := make(chan error, 1)
 	go func() {
-		logger.Info("http server listening", "addr", cfg.HTTPAddr, "version", version, "environment", cfg.Environment)
+		logger.Info("http server listening", "addr", cfg.HTTP.Addr, "version", version, "environment", cfg.Environment)
 		err := server.ListenAndServe()
 		if errors.Is(err, http.ErrServerClosed) {
 			err = nil

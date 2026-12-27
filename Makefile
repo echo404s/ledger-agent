@@ -1,4 +1,5 @@
 .DEFAULT_GOAL := help
+CONFIG ?= configs/config.yaml
 
 .PHONY: help up down restart logs ps health vet fmt-check build run clean
 
@@ -33,9 +34,8 @@ fmt-check: ## Fail when Go files are not formatted
 build: ## Build the server binary into bin/
 	go build -trimpath -o bin/ledger-agent ./cmd/server
 
-run: build ## Run the server using variables from ./.env
-	@test -f .env || (echo "Create .env from .env.example first" && exit 1)
-	@set -a; . ./.env; set +a; ./bin/ledger-agent
+run: build ## Run the server with CONFIG (default: configs/config.yaml)
+	./bin/ledger-agent -config $(CONFIG)
 
 clean: ## Stop containers and delete the local database volume
 	docker compose down --volumes --remove-orphans

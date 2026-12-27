@@ -24,6 +24,8 @@ RUN apk add --no-cache ca-certificates tzdata \
 
 COPY --from=build /out/ledger-agent /usr/local/bin/ledger-agent
 
+WORKDIR /app
+COPY configs/config.yaml configs/config.compose.yaml ./configs/
 USER app
 EXPOSE 8080
 

@@ -1,7 +1,5 @@
 .git
 .github
-.env
-.env.*
 bin
 dist
 *.log

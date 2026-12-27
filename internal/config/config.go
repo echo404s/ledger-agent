@@ -1,129 +1,144 @@
+// Package config loads and validates application settings from YAML files.
 package config
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Config contains the process-level settings required by the server.
-// Values come from environment variables so the same binary works locally,
-// in Docker Compose, and in CI without environment-specific files.
 type Config struct {
-	Environment     string
-	LogLevel        string
-	Timezone        string
-	HTTPAddr        string
-	DB              Database
-	ShutdownTimeout time.Duration
+	Environment     string        `yaml:"environment"`
+	LogLevel        string        `yaml:"log_level"`
+	Timezone        string        `yaml:"timezone"`
+	HTTP            HTTP          `yaml:"http"`
+	Database        Database      `yaml:"database"`
+	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
+}
+
+// HTTP describes the listening address and server-side timeouts.
+type HTTP struct {
+	Addr              string        `yaml:"addr"`
+	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
+	ReadTimeout       time.Duration `yaml:"read_timeout"`
+	WriteTimeout      time.Duration `yaml:"write_timeout"`
+	IdleTimeout       time.Duration `yaml:"idle_timeout"`
 }
 
 // Database describes how the application connects to PostgreSQL.
 type Database struct {
-	Host           string
-	Port           uint16
-	User           string
-	Password       string
-	Name           string
-	SSLMode        string
-	MaxConns       int32
-	ConnectTimeout time.Duration
-	HealthTimeout  time.Duration
+	Host           string        `yaml:"host"`
+	Port           uint16        `yaml:"port"`
+	User           string        `yaml:"user"`
+	Password       string        `yaml:"password"`
+	Name           string        `yaml:"name"`
+	SSLMode        string        `yaml:"ssl_mode"`
+	MaxConns       int32         `yaml:"max_connections"`
+	ConnectTimeout time.Duration `yaml:"connect_timeout"`
+	HealthTimeout  time.Duration `yaml:"health_timeout"`
 }
 
-// Load reads configuration from the process environment.
-func Load() (Config, error) {
-	return LoadFrom(os.LookupEnv)
-}
-
-// LoadFrom reads configuration from a caller-supplied environment lookup.
-func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
-	cfg := Config{
-		Environment: envOrDefault(lookup, "APP_ENV", "development"),
-		LogLevel:    strings.ToLower(envOrDefault(lookup, "LOG_LEVEL", "info")),
-		Timezone:    envOrDefault(lookup, "APP_TIMEZONE", "Asia/Shanghai"),
-		HTTPAddr:    envOrDefault(lookup, "HTTP_ADDR", ":8080"),
-		DB: Database{
-			Host:     envOrDefault(lookup, "DB_HOST", "127.0.0.1"),
-			User:     envOrDefault(lookup, "DB_USER", "ledger"),
-			Password: envPassword(lookup, "DB_PASSWORD"),
-			Name:     envOrDefault(lookup, "DB_NAME", "ledger"),
-			SSLMode:  envOrDefault(lookup, "DB_SSLMODE", "disable"),
-		},
+// Load decodes one YAML configuration file, rejects unknown fields and extra
+// documents, and validates the resulting configuration.
+func Load(path string) (Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Config{}, fmt.Errorf("read config file %q: %w", path, err)
 	}
 
-	var err error
-	if cfg.DB.Port, err = parseUint16(lookup, "DB_PORT", 5432); err != nil {
-		return Config{}, err
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var cfg Config
+	if err := decoder.Decode(&cfg); err != nil {
+		return Config{}, fmt.Errorf("decode config file %q: %w", path, err)
 	}
-	if cfg.DB.MaxConns, err = parseInt32(lookup, "DB_MAX_CONNS", 8); err != nil {
-		return Config{}, err
+	var extra any
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return Config{}, fmt.Errorf("config file %q must contain exactly one YAML document", path)
+		}
+		return Config{}, fmt.Errorf("decode config file %q: %w", path, err)
 	}
-	if cfg.DB.ConnectTimeout, err = parseDuration(lookup, "DB_CONNECT_TIMEOUT", 30*time.Second); err != nil {
-		return Config{}, err
-	}
-	if cfg.DB.HealthTimeout, err = parseDuration(lookup, "DB_HEALTH_TIMEOUT", 2*time.Second); err != nil {
-		return Config{}, err
-	}
-	if cfg.ShutdownTimeout, err = parseDuration(lookup, "SHUTDOWN_TIMEOUT", 10*time.Second); err != nil {
-		return Config{}, err
-	}
+
+	cfg.Environment = strings.TrimSpace(cfg.Environment)
+	cfg.LogLevel = strings.ToLower(strings.TrimSpace(cfg.LogLevel))
+	cfg.Timezone = strings.TrimSpace(cfg.Timezone)
+	cfg.HTTP.Addr = strings.TrimSpace(cfg.HTTP.Addr)
+	cfg.Database.Host = strings.TrimSpace(cfg.Database.Host)
+	cfg.Database.User = strings.TrimSpace(cfg.Database.User)
+	cfg.Database.Name = strings.TrimSpace(cfg.Database.Name)
+	cfg.Database.SSLMode = strings.ToLower(strings.TrimSpace(cfg.Database.SSLMode))
 
 	if err := cfg.Validate(); err != nil {
-		return Config{}, err
+		return Config{}, fmt.Errorf("validate config file %q: %w", path, err)
 	}
 	return cfg, nil
 }
 
-// Validate checks cross-field and bounded-value constraints.
+// Validate checks required fields and bounded values.
 func (c Config) Validate() error {
 	switch c.Environment {
 	case "development", "test", "production":
 	default:
-		return fmt.Errorf("APP_ENV must be development, test, or production")
+		return fmt.Errorf("environment must be development, test, or production")
 	}
 
 	switch c.LogLevel {
 	case "debug", "info", "warn", "error":
 	default:
-		return fmt.Errorf("LOG_LEVEL must be debug, info, warn, or error")
+		return fmt.Errorf("log_level must be debug, info, warn, or error")
 	}
 
+	if c.Timezone == "" {
+		return fmt.Errorf("timezone must not be empty")
+	}
 	if _, err := time.LoadLocation(c.Timezone); err != nil {
-		return fmt.Errorf("APP_TIMEZONE: %w", err)
+		return fmt.Errorf("timezone: %w", err)
 	}
-	if strings.TrimSpace(c.HTTPAddr) == "" {
-		return fmt.Errorf("HTTP_ADDR must not be empty")
+	if c.HTTP.Addr == "" {
+		return fmt.Errorf("http.addr must not be empty")
 	}
-	if strings.TrimSpace(c.DB.Host) == "" {
-		return fmt.Errorf("DB_HOST must not be empty")
+	if c.HTTP.ReadHeaderTimeout <= 0 || c.HTTP.ReadTimeout <= 0 || c.HTTP.WriteTimeout <= 0 || c.HTTP.IdleTimeout <= 0 {
+		return fmt.Errorf("http timeouts must be positive durations")
 	}
-	if c.DB.Port == 0 {
-		return fmt.Errorf("DB_PORT must be between 1 and 65535")
+	if c.Database.Host == "" {
+		return fmt.Errorf("database.host must not be empty")
 	}
-	if strings.TrimSpace(c.DB.User) == "" {
-		return fmt.Errorf("DB_USER must not be empty")
+	if c.Database.Port == 0 {
+		return fmt.Errorf("database.port must be between 1 and 65535")
 	}
-	if c.DB.Password == "" {
-		return fmt.Errorf("DB_PASSWORD must not be empty")
+	if c.Database.User == "" {
+		return fmt.Errorf("database.user must not be empty")
 	}
-	if strings.TrimSpace(c.DB.Name) == "" {
-		return fmt.Errorf("DB_NAME must not be empty")
+	if c.Database.Password == "" {
+		return fmt.Errorf("database.password must not be empty")
 	}
-	switch c.DB.SSLMode {
+	if c.Database.Name == "" {
+		return fmt.Errorf("database.name must not be empty")
+	}
+	switch c.Database.SSLMode {
 	case "disable", "allow", "prefer", "require", "verify-ca", "verify-full":
 	default:
-		return fmt.Errorf("DB_SSLMODE is invalid")
+		return fmt.Errorf("database.ssl_mode is invalid")
 	}
-	if c.DB.MaxConns < 1 || c.DB.MaxConns > 100 {
-		return fmt.Errorf("DB_MAX_CONNS must be between 1 and 100")
+	if c.Database.MaxConns < 1 || c.Database.MaxConns > 100 {
+		return fmt.Errorf("database.max_connections must be between 1 and 100")
 	}
-	if c.DB.ConnectTimeout <= 0 || c.DB.HealthTimeout <= 0 || c.ShutdownTimeout <= 0 {
-		return fmt.Errorf("timeouts must be positive durations")
+	if c.Database.ConnectTimeout <= 0 || c.Database.HealthTimeout <= 0 {
+		return fmt.Errorf("database timeouts must be positive durations")
+	}
+	if c.ShutdownTimeout <= 0 {
+		return fmt.Errorf("shutdown_timeout must be a positive duration")
 	}
 	return nil
 }
@@ -140,52 +155,4 @@ func (d Database) ConnectionString() string {
 	q.Set("sslmode", d.SSLMode)
 	u.RawQuery = q.Encode()
 	return u.String()
-}
-
-func envOrDefault(lookup func(string) (string, bool), key, fallback string) string {
-	if value, ok := lookup(key); ok && strings.TrimSpace(value) != "" {
-		return strings.TrimSpace(value)
-	}
-	return fallback
-}
-
-func envPassword(lookup func(string) (string, bool), key string) string {
-	value, _ := lookup(key)
-	return value
-}
-
-func parseDuration(lookup func(string) (string, bool), key string, fallback time.Duration) (time.Duration, error) {
-	raw, ok := lookup(key)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return fallback, nil
-	}
-	value, err := time.ParseDuration(strings.TrimSpace(raw))
-	if err != nil {
-		return 0, fmt.Errorf("%s: %w", key, err)
-	}
-	return value, nil
-}
-
-func parseUint16(lookup func(string) (string, bool), key string, fallback uint16) (uint16, error) {
-	raw, ok := lookup(key)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return fallback, nil
-	}
-	value, err := strconv.ParseUint(strings.TrimSpace(raw), 10, 16)
-	if err != nil || value == 0 {
-		return 0, fmt.Errorf("%s must be an integer between 1 and 65535", key)
-	}
-	return uint16(value), nil
-}
-
-func parseInt32(lookup func(string) (string, bool), key string, fallback int32) (int32, error) {
-	raw, ok := lookup(key)
-	if !ok || strings.TrimSpace(raw) == "" {
-		return fallback, nil
-	}
-	value, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 32)
-	if err != nil {
-		return 0, fmt.Errorf("%s must be an integer", key)
-	}
-	return int32(value), nil
 }
