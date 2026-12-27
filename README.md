@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：项目第一步已经完成，工程基础已经就绪。这是整个项目的第一步，仓库现已包含 YAML 配置、HTTP 健康检查、PostgreSQL 连接、嵌入式迁移、Docker Compose、Makefile 与 CI；记账业务接口将在后续步骤实现。
+> 当前进度：工程基础和账本领域基础两个阶段已经完成。仓库包含 YAML 配置、HTTP 健康检查、PostgreSQL、可回滚迁移、核心账本表及约束、精确金额与时区工具、Docker Compose、Makefile 与 CI；记账业务接口将在后续阶段实现。
 
 ## 一条命令启动
 
@@ -108,7 +108,46 @@ shutdown_timeout: 10s
 
 ### 当前迁移
 
-`000001_create_core_schema.sql` 建立后续账本开发所需的基础表和约束：用户、支付方式、分类、会话、消息、待确认动作和不可变流水。金额为带方向整数分；支出为负、收入为正；冲正通过原记录关联且每条原记录最多被冲正一次。
+`000001_create_core_schema.up.sql` 建立核心表及约束，并由同名 `.down.sql` 负责回滚：
+
+- `users`：用户名唯一，密码哈希非空。
+- `payment_methods`：同一用户下 code 唯一，别名使用 PostgreSQL 数组，每个用户最多一个默认支付方式。
+- `categories`：区分收入和支出类型，同一用户、类型下 code 唯一。
+- `ledger_entries`：金额使用带符号整数分，支出必须为负、收入必须为正；通过复合外键确保流水、分类、支付方式、冲正原记录及待确认动作属于同一用户；同一动作的 entry_no 唯一；每条原记录最多被冲正一次；备注有长度上限。
+- `conversations`、`messages`、`pending_actions`：保存会话、消息与待确认动作；同一会话通过部分唯一索引限制最多一个 pending 动作。
+
+每个迁移必须同时提供 `.up.sql` 和 `.down.sql`；缺少任一文件时应用拒绝启动。迁移校验和只基于 up SQL，已应用的 up 迁移不可修改。
+
+### 升级与回滚迁移
+
+服务启动时会自动执行全部待应用迁移。需要手工回滚时先停止应用，再执行迁移命令。以下命令默认读取 `configs/dev/config.yaml`：
+
+```bash
+make migrate-up
+make migrate-down
+```
+
+等价于：
+
+```bash
+go run ./cmd/migrate -config configs/dev/config.yaml -direction up
+go run ./cmd/migrate -config configs/dev/config.yaml -direction down -steps 1
+```
+
+`down` 按版本从高到低回滚最近一个迁移；每个 down SQL 与删除对应 `schema_migrations` 记录在同一个事务中完成。回滚最后一个迁移后 `schema_migrations` 保留为空表，业务表全部删除。再次执行 `up` 可重新建表。
+
+## 金额与时区工具
+
+- `internal/money`：`ParseAmount` 将正的人民币金额字符串精确解析为整数分，只接受普通十进制、最多两位小数并检查 int64 溢出；拒绝零、负数、千分位、货币符号、科学计数法和超过两位小数。`FormatAmount` 将带符号整数分格式化回固定两位小数，支持 `math.MinInt64` 边界。
+- `internal/biztime`：按配置的 IANA 时区计算半开区间 `[Start, End)`。支持自然日、周一到周日的自然周、自然月，以及 `today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month` 六个命名周期。跨 UTC 日期、跨年、月末等边界由传入的参考时刻和业务时区共同决定。
+
+本阶段按明确要求保留金额与时区两组单元测试：
+
+```bash
+make test-domain
+# 等价于
+go test -race ./internal/money ./internal/biztime
+```
 
 ## 端点
 
@@ -122,7 +161,8 @@ shutdown_timeout: 10s
 ```bash
 go mod download
 go vet ./...
-go build -o bin/ledger-agent ./cmd/server
+make test-domain
+make build
 ```
 
 直接运行开发配置使用 `make run`，等价于 `./bin/ledger-agent -config configs/dev/config.yaml`。切换环境使用 `make run CONFIG=configs/test/config.yaml` 或 `./bin/ledger-agent -config configs/prod/config.yaml`。`make help` 可查看构建、格式检查、静态检查、容器启停与健康检查命令。
@@ -131,7 +171,7 @@ go build -o bin/ledger-agent ./cmd/server
 
 `.github/workflows/ci.yml` 包含两个任务：
 
-- `go-quality`：检查 gofmt、运行 go vet 并构建二进制。
+- `go-quality`：检查 gofmt、运行 go vet、运行金额与时区单元测试，并构建服务与迁移二进制。
 - `compose-smoke`：在全新 GitHub runner 上执行一条命令启动，等待 Compose 健康状态，请求 `/healthz`，随后收集日志并清理。
 
 ## 分层设计
@@ -155,6 +195,7 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 
 ```text
 cmd/server/              进程入口、启动与优雅退出
+cmd/migrate/             手工升级与回滚迁移命令
 configs/dev/             开发环境：本机与 Docker Compose 配置
 configs/test/            独立测试环境配置
 configs/prod/            生产环境模板与本地私有配置位置
@@ -162,7 +203,9 @@ internal/config/         YAML 加载、严格校验与连接串构造
 internal/router/         中间件、路由表与 handler 绑定
 internal/handler/        HTTP 请求响应适配
 internal/service/        应用用例编排、超时策略
-internal/dao/            PostgreSQL 连接池、迁移、后续查询与事务
+internal/dao/            PostgreSQL 连接池、可逆迁移、后续查询与事务
+internal/money/          人民币金额精确解析与格式化
+internal/biztime/        业务时区与日、周、月区间计算
 docs/product-scope.md    产品范围与非目标
 compose.yaml             应用与 PostgreSQL 本地编排
 Dockerfile               多阶段、非 root 运行镜像
