@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：Day 1 工程基础。仓库已包含配置、HTTP 健康检查、PostgreSQL 连接、嵌入式迁移、Docker Compose、Makefile 与 CI；还没有开始记账业务接口。
+> 当前进度：项目第一步已经完成，工程基础已经就绪。这是整个项目的第一步，仓库现已包含 YAML 配置、HTTP 健康检查、PostgreSQL 连接、嵌入式迁移、Docker Compose、Makefile 与 CI；记账业务接口将在后续步骤实现。
 
 ## 一条命令启动
 
