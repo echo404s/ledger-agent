@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := help
 CONFIG ?= configs/dev/config.yaml
 
-.PHONY: help up down restart logs ps health vet fmt-check build run clean
+.PHONY: help up down restart logs ps health vet fmt-check build test-domain migrate-up migrate-down run clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -31,8 +31,18 @@ vet: ## Run go vet
 fmt-check: ## Fail when Go files are not formatted
 	@test -z "$$(gofmt -l .)" || (echo "Run gofmt -w ." && exit 1)
 
-build: ## Build the server binary into bin/
+test-domain: ## Run the requested amount and timezone unit tests
+	go test -race ./internal/money ./internal/biztime
+
+build: ## Build server and migration binaries into bin/
 	go build -trimpath -o bin/ledger-agent ./cmd/server
+	go build -trimpath -o bin/ledger-migrate ./cmd/migrate
+
+migrate-up: ## Apply all pending migrations using CONFIG
+	go run ./cmd/migrate -config $(CONFIG) -direction up
+
+migrate-down: ## Roll back one migration using CONFIG
+	go run ./cmd/migrate -config $(CONFIG) -direction down -steps 1
 
 run: build ## Run the server with CONFIG (default: configs/dev/config.yaml)
 	./bin/ledger-agent -config $(CONFIG)
