@@ -34,6 +34,8 @@ jobs:
   compose-smoke:
     name: One-command Docker Compose startup
     runs-on: ubuntu-latest
+    env:
+      GOPROXY: https://proxy.golang.org,direct
     steps:
       - uses: actions/checkout@v4
       - name: Validate Compose configuration

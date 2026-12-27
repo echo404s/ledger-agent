@@ -2,15 +2,20 @@
 
 FROM golang:1.26-alpine AS build
 
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY}
+
 WORKDIR /src
 
 COPY go.mod go.sum ./
-RUN go mod download
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
 
 ARG VERSION=dev
-RUN CGO_ENABLED=0 GOOS=linux go build \
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=linux go build \
     -trimpath \
     -ldflags="-s -w -X main.version=${VERSION}" \
     -o /out/ledger-agent \
@@ -18,15 +23,11 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 
 FROM alpine:3.21
 
-RUN apk add --no-cache ca-certificates tzdata \
-    && addgroup -g 10001 -S app \
-    && adduser -u 10001 -S -G app -H -s /sbin/nologin app
-
 COPY --from=build /out/ledger-agent /usr/local/bin/ledger-agent
 
 WORKDIR /app
 COPY configs/ ./configs/
-USER app
+USER 10001:10001
 EXPOSE 8080
 
 ENTRYPOINT ["/usr/local/bin/ledger-agent"]

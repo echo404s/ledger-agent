@@ -16,6 +16,12 @@ docker compose up --build --detach --wait
 
 该命令会构建 Go 镜像，启动 PostgreSQL，等待数据库健康，启动应用并自动执行迁移，最后等待应用健康检查通过。首次构建需要下载 Go 模块、Docker 基础镜像和 PostgreSQL 镜像。
 
+Docker 构建容器不会继承宿主机的 `go env`。镜像构建默认通过 `https://goproxy.cn,direct` 下载 Go 模块，并为模块与编译缓存使用 BuildKit cache mount。需要切换代理时可在构建时覆盖，例如：
+
+```bash
+GOPROXY=https://proxy.golang.org,direct docker compose build
+```
+
 验证：
 
 ```bash

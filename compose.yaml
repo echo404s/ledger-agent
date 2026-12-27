@@ -28,6 +28,7 @@ services:
       dockerfile: Dockerfile
       args:
         VERSION: dev
+        GOPROXY: ${GOPROXY:-https://goproxy.cn,direct}
     command: ["-config", "/app/configs/dev/compose.yaml"]
     restart: unless-stopped
     ports:
