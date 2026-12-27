@@ -1,0 +1,12 @@
+.git
+.github
+.env
+.env.*
+bin
+dist
+coverage.out
+coverage.html
+*.log
+.DS_Store
+.idea
+.vscode

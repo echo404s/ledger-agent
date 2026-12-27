@@ -1,0 +1,127 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/gin-gonic/gin"
+
+	"github.com/echo404/ledger-agent/internal/config"
+	"github.com/echo404/ledger-agent/internal/database"
+	"github.com/echo404/ledger-agent/internal/httpapi"
+	"github.com/echo404/ledger-agent/internal/migrations"
+)
+
+// version is overridden at build time with -ldflags "-X main.version=...".
+var version = "dev"
+
+func main() {
+	if err := run(); err != nil {
+		slog.Error("server stopped with error", "error", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("load configuration: %w", err)
+	}
+	logger := newLogger(cfg)
+	slog.SetDefault(logger)
+
+	if cfg.Environment == "production" {
+		gin.SetMode(gin.ReleaseMode)
+	} else {
+		gin.SetMode(gin.DebugMode)
+	}
+
+	appCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := database.Open(appCtx, cfg.DB, logger)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	migrationCtx, cancelMigration := context.WithTimeout(appCtx, cfg.DB.ConnectTimeout)
+	schemaVersion, err := migrations.Run(migrationCtx, pool)
+	cancelMigration()
+	if err != nil {
+		return fmt.Errorf("run database migrations: %w", err)
+	}
+	logger.Info("database migrations ready", "schema_version", schemaVersion)
+
+	router := httpapi.NewRouter(httpapi.Options{
+		Version: version,
+		Readiness: database.Checker{
+			Pool:    pool,
+			Timeout: cfg.DB.HealthTimeout,
+		},
+	})
+	server := &http.Server{
+		Addr:              cfg.HTTPAddr,
+		Handler:           router,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	serverErr := make(chan error, 1)
+	go func() {
+		logger.Info("http server listening", "addr", cfg.HTTPAddr, "version", version, "environment", cfg.Environment)
+		err := server.ListenAndServe()
+		if errors.Is(err, http.ErrServerClosed) {
+			err = nil
+		}
+		serverErr <- err
+	}()
+
+	select {
+	case err := <-serverErr:
+		if err != nil {
+			return fmt.Errorf("serve http: %w", err)
+		}
+		return nil
+	case <-appCtx.Done():
+		logger.Info("shutdown requested")
+	}
+
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
+	defer cancelShutdown()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		_ = server.Close()
+		return fmt.Errorf("graceful shutdown: %w", err)
+	}
+	if err := <-serverErr; err != nil {
+		return fmt.Errorf("serve http during shutdown: %w", err)
+	}
+	logger.Info("http server stopped")
+	return nil
+}
+
+func newLogger(cfg config.Config) *slog.Logger {
+	level := slog.LevelInfo
+	switch cfg.LogLevel {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
+	}
+	options := &slog.HandlerOptions{Level: level}
+	if cfg.Environment == "production" {
+		return slog.New(slog.NewJSONHandler(os.Stdout, options))
+	}
+	return slog.New(slog.NewTextHandler(os.Stdout, options))
+}
