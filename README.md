@@ -83,24 +83,17 @@ docker compose down
 
 ```bash
 go mod download
-go test ./...
 go vet ./...
 go build -o bin/ledger-agent ./cmd/server
 ```
 
-数据库迁移测试默认跳过；设置 `TEST_DATABASE_URL` 后运行真实 PostgreSQL 集成测试：
-
-```bash
-TEST_DATABASE_URL='postgres://ledger:ledger_local_password@127.0.0.1:5432/ledger?sslmode=disable' go test ./internal/dao -run TestPostgresMigrate -v
-```
-
-直接用本机 Go 运行服务：先复制 `.env.example` 为 `.env` 并按需调整，再执行 `make run`。`make help` 可查看构建、测试、容器启停与健康检查命令。
+直接用本机 Go 运行服务：先复制 `.env.example` 为 `.env` 并按需调整，再执行 `make run`。`make help` 可查看构建、格式检查、静态检查、容器启停与健康检查命令。
 
 ## CI
 
 `.github/workflows/ci.yml` 包含两个任务：
 
-- `go-quality`：连接临时 PostgreSQL 服务，检查 gofmt、运行 go vet、竞态测试和构建。
+- `go-quality`：检查 gofmt、运行 go vet 并构建二进制。
 - `compose-smoke`：在全新 GitHub runner 上执行一条命令启动，等待 Compose 健康状态，请求 `/healthz`，随后收集日志并清理。
 
 ## 分层设计
@@ -118,7 +111,7 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 | Service | `internal/service` | 应用用例编排、业务规则、超时与策略；通过自己声明的窄接口依赖持久化能力 | Gin 类型、HTTP 状态码、具体数据库驱动 |
 | DAO | `internal/dao` | 连接池、查询、事务、数据库迁移和持久化实现 | HTTP 请求响应、业务用例编排 |
 
-`cmd/server/main.go` 是组合根：创建 `dao.Postgres`，注入 `service.HealthService`，再注入 `handler.HealthHandler` 与 `router.New`。上层只依赖下层能力，DAO 不反向依赖 service 或 handler。各层测试与实现放在同一包内；迁移 SQL 位于 `internal/dao/sql`。
+`cmd/server/main.go` 是组合根：创建 `dao.Postgres`，注入 `service.HealthService`，再注入 `handler.HealthHandler` 与 `router.New`。上层只依赖下层能力，DAO 不反向依赖 service 或 handler。迁移 SQL 位于 `internal/dao/sql`。
 
 ## 目录
 

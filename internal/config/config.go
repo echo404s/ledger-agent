@@ -40,7 +40,7 @@ func Load() (Config, error) {
 	return LoadFrom(os.LookupEnv)
 }
 
-// LoadFrom is the testable form of Load.
+// LoadFrom reads configuration from a caller-supplied environment lookup.
 func LoadFrom(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		Environment: envOrDefault(lookup, "APP_ENV", "development"),

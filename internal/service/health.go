@@ -9,7 +9,7 @@ import (
 
 // Pinger is the persistence capability required by HealthService. The
 // interface belongs to the consumer so the service stays independent of DAO
-// implementation details and is easy to test.
+// implementation details.
 type Pinger interface {
 	Ping(ctx context.Context) error
 }

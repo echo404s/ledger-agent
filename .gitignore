@@ -1,10 +1,6 @@
 # Local binaries and build output
 /bin/
 /dist/
-*.test
-coverage.out
-coverage.html
-
 # Local configuration and secrets
 .env
 .env.*
