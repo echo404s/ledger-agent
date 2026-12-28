@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -111,29 +112,42 @@ func newLedgerService(t *testing.T, database *Postgres) *service.LedgerService {
 
 func seedLedgerFixture(t *testing.T, database *Postgres, ctx context.Context) ledgerFixture {
 	t.Helper()
-	var fixture ledgerFixture
-	if err := database.db.WithContext(ctx).Raw(`
-		INSERT INTO users (id, username, password_hash)
-		VALUES (gen_random_uuid(), 'acceptance-' || gen_random_uuid()::text, 'test-hash')
-		RETURNING id::text`).Scan(&fixture.userID).Error; err != nil {
+	fixture := ledgerFixture{
+		userID:          uuid.NewString(),
+		conversationID:  uuid.NewString(),
+		categoryID:      uuid.NewString(),
+		paymentMethodID: uuid.NewString(),
+	}
+	if err := database.db.WithContext(ctx).Table("users").Create(map[string]any{
+		"id":            fixture.userID,
+		"username":      "acceptance-" + uuid.NewString(),
+		"password_hash": "test-hash",
+	}).Error; err != nil {
 		t.Fatalf("insert user fixture: %v", err)
 	}
-	if err := database.db.WithContext(ctx).Raw(`
-		INSERT INTO payment_methods (id, user_id, code, name, aliases, is_default)
-		VALUES (gen_random_uuid(), CAST(? AS uuid), 'wechat', '微信', ARRAY['微信支付'], TRUE)
-		RETURNING id::text`, fixture.userID).Scan(&fixture.paymentMethodID).Error; err != nil {
+	if err := database.db.WithContext(ctx).Table("payment_methods").Create(map[string]any{
+		"id":         fixture.paymentMethodID,
+		"user_id":    fixture.userID,
+		"code":       "wechat",
+		"name":       "微信",
+		"is_default": true,
+	}).Error; err != nil {
 		t.Fatalf("insert payment method fixture: %v", err)
 	}
-	if err := database.db.WithContext(ctx).Raw(`
-		INSERT INTO categories (id, user_id, code, name, kind)
-		VALUES (gen_random_uuid(), CAST(? AS uuid), 'food', '餐饮', 'expense')
-		RETURNING id::text`, fixture.userID).Scan(&fixture.categoryID).Error; err != nil {
+	if err := database.db.WithContext(ctx).Table("categories").Create(map[string]any{
+		"id":      fixture.categoryID,
+		"user_id": fixture.userID,
+		"code":    "food",
+		"name":    "餐饮",
+		"kind":    "expense",
+	}).Error; err != nil {
 		t.Fatalf("insert category fixture: %v", err)
 	}
-	if err := database.db.WithContext(ctx).Raw(`
-		INSERT INTO conversations (id, user_id, title)
-		VALUES (gen_random_uuid(), CAST(? AS uuid), 'acceptance')
-		RETURNING id::text`, fixture.userID).Scan(&fixture.conversationID).Error; err != nil {
+	if err := database.db.WithContext(ctx).Table("conversations").Create(map[string]any{
+		"id":      fixture.conversationID,
+		"user_id": fixture.userID,
+		"title":   "acceptance",
+	}).Error; err != nil {
 		t.Fatalf("insert conversation fixture: %v", err)
 	}
 	return fixture
@@ -161,11 +175,11 @@ func createManualExpense(t *testing.T, svc *service.LedgerService, ctx context.C
 
 func countEntriesForAction(t *testing.T, database *Postgres, ctx context.Context, actionID string) int {
 	t.Helper()
-	var count int
-	if err := database.db.WithContext(ctx).Raw(`SELECT count(*) FROM ledger_entries WHERE action_id = CAST(? AS uuid)`, actionID).Row().Scan(&count); err != nil {
+	var count int64
+	if err := database.db.WithContext(ctx).Model(&ledgerEntryRow{}).Where("action_id = ?", actionID).Count(&count).Error; err != nil {
 		t.Fatalf("count ledger entries: %v", err)
 	}
-	return count
+	return int(count)
 }
 
 func TestConcurrentConfirmCreatesSingleEntry(t *testing.T) {
@@ -249,26 +263,32 @@ func TestConfirmRollbackLeavesNoPartialState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("marshal invalid draft: %v", err)
 	}
-	var actionID string
-	if err := database.db.WithContext(ctx).Raw(`
-		INSERT INTO pending_actions (id, user_id, conversation_id, kind, payload, status, expires_at, created_at, updated_at)
-		VALUES (gen_random_uuid(), CAST(? AS uuid), CAST(? AS uuid), 'create_entry', CAST(? AS jsonb), 'pending', ?, ?, ?)
-		RETURNING id::text`,
-		fixture.userID, fixture.conversationID, string(payload), now.Add(time.Hour), now, now,
-	).Row().Scan(&actionID); err != nil {
+	invalidAction := pendingActionRow{
+		ID:             uuid.NewString(),
+		UserID:         fixture.userID,
+		ConversationID: fixture.conversationID,
+		Kind:           "create_entry",
+		Payload:        payload,
+		Status:         string(domain.ActionPending),
+		ExpiresAt:      now.Add(time.Hour),
+		CreatedAt:      now,
+		UpdatedAt:      now,
+	}
+	if err := database.db.WithContext(ctx).Create(&invalidAction).Error; err != nil {
 		t.Fatalf("insert pending action fixture: %v", err)
 	}
+	actionID := invalidAction.ID
 
 	if _, err := svc.ConfirmAction(ctx, fixture.userID, actionID); err == nil {
 		t.Fatal("ConfirmAction succeeded with a nonexistent category, want insert failure")
 	}
-	var status string
-	var decidedAt *time.Time
-	if err := database.db.WithContext(ctx).Raw(`SELECT status, decided_at FROM pending_actions WHERE id = CAST(? AS uuid)`, actionID).Row().Scan(&status, &decidedAt); err != nil {
+	var stored pendingActionRow
+	if err := database.db.WithContext(ctx).Model(&pendingActionRow{}).
+		Select("status", "decided_at").Where("id = ?", actionID).Take(&stored).Error; err != nil {
 		t.Fatalf("read action after failed confirm: %v", err)
 	}
-	if status != string(domain.ActionPending) || decidedAt != nil {
-		t.Fatalf("after failed confirm status=%q decided_at=%v, want pending with no decided_at", status, decidedAt)
+	if stored.Status != string(domain.ActionPending) || stored.DecidedAt != nil {
+		t.Fatalf("after failed confirm status=%q decided_at=%v, want pending with no decided_at", stored.Status, stored.DecidedAt)
 	}
 	if count := countEntriesForAction(t, database, ctx, actionID); count != 0 {
 		t.Fatalf("ledger rows after failed confirm = %d, want 0", count)
@@ -300,18 +320,20 @@ func TestActionStateMachine(t *testing.T) {
 	}
 
 	expiring := createManualExpense(t, svc, ctx, fixture, "12.00")
-	if err := database.db.WithContext(ctx).Exec(`UPDATE pending_actions SET expires_at = ? WHERE id = CAST(? AS uuid)`, time.Now().UTC().Add(-time.Minute), expiring.ID).Error; err != nil {
+	if err := database.db.WithContext(ctx).Model(&pendingActionRow{}).
+		Where("id = ?", expiring.ID).Update("expires_at", time.Now().UTC().Add(-time.Minute)).Error; err != nil {
 		t.Fatalf("expire pending action fixture: %v", err)
 	}
 	if _, err := svc.ConfirmAction(ctx, fixture.userID, expiring.ID); !errors.Is(err, domain.ErrActionExpired) {
 		t.Fatalf("confirm expired action error = %v, want ErrActionExpired", err)
 	}
-	var status string
-	if err := database.db.WithContext(ctx).Raw(`SELECT status FROM pending_actions WHERE id = CAST(? AS uuid)`, expiring.ID).Row().Scan(&status); err != nil {
+	var stored pendingActionRow
+	if err := database.db.WithContext(ctx).Model(&pendingActionRow{}).
+		Select("status").Where("id = ?", expiring.ID).Take(&stored).Error; err != nil {
 		t.Fatalf("read expired action: %v", err)
 	}
-	if status != string(domain.ActionExpired) {
-		t.Fatalf("expired action status = %q, want expired", status)
+	if stored.Status != string(domain.ActionExpired) {
+		t.Fatalf("expired action status = %q, want expired", stored.Status)
 	}
 	if count := countEntriesForAction(t, database, ctx, expiring.ID); count != 0 {
 		t.Fatalf("ledger rows for expired action = %d, want 0", count)
@@ -327,18 +349,21 @@ func TestPostedLedgerEntryCannotBeMutated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfirmAction: %v", err)
 	}
-	if err := database.db.WithContext(ctx).Exec(`UPDATE ledger_entries SET note = 'tampered' WHERE id = CAST(? AS uuid)`, confirmation.Entry.ID).Error; err == nil {
+	if err := database.db.WithContext(ctx).Model(&ledgerEntryRow{}).
+		Where("id = ?", confirmation.Entry.ID).Update("note", "tampered").Error; err == nil {
 		t.Fatal("UPDATE ledger entry succeeded, want append-only rejection")
 	}
-	if err := database.db.WithContext(ctx).Exec(`DELETE FROM ledger_entries WHERE id = CAST(? AS uuid)`, confirmation.Entry.ID).Error; err == nil {
+	if err := database.db.WithContext(ctx).Where("id = ?", confirmation.Entry.ID).
+		Delete(&ledgerEntryRow{}).Error; err == nil {
 		t.Fatal("DELETE ledger entry succeeded, want append-only rejection")
 	}
-	var note string
-	if err := database.db.WithContext(ctx).Raw(`SELECT note FROM ledger_entries WHERE id = CAST(? AS uuid)`, confirmation.Entry.ID).Row().Scan(&note); err != nil {
+	var stored ledgerEntryRow
+	if err := database.db.WithContext(ctx).Model(&ledgerEntryRow{}).
+		Select("note").Where("id = ?", confirmation.Entry.ID).Take(&stored).Error; err != nil {
 		t.Fatalf("read posted entry: %v", err)
 	}
-	if note != confirmation.Entry.Note {
-		t.Fatalf("note after rejected mutations = %q, want %q", note, confirmation.Entry.Note)
+	if stored.Note != confirmation.Entry.Note {
+		t.Fatalf("note after rejected mutations = %q, want %q", stored.Note, confirmation.Entry.Note)
 	}
 	if _, err := svc.CancelAction(ctx, fixture.userID, action.ID); !errors.Is(err, domain.ErrActionNotCancellable) {
 		t.Fatalf("cancel confirmed action error = %v, want ErrActionNotCancellable", err)

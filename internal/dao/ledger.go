@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 
 	"github.com/echo404/ledger-agent/internal/domain"
 )
@@ -23,17 +25,19 @@ const ledgerEntryColumns = `id::text AS id, user_id::text AS user_id,
 	reverses_entry_id::text AS reverses_entry_id, created_at`
 
 type pendingActionRow struct {
-	ID             string     `gorm:"column:id"`
-	UserID         string     `gorm:"column:user_id"`
-	ConversationID string     `gorm:"column:conversation_id"`
+	ID             string     `gorm:"column:id;type:uuid;primaryKey"`
+	UserID         string     `gorm:"column:user_id;type:uuid"`
+	ConversationID string     `gorm:"column:conversation_id;type:uuid"`
 	Kind           string     `gorm:"column:kind"`
-	Payload        []byte     `gorm:"column:payload"`
+	Payload        []byte     `gorm:"column:payload;type:jsonb"`
 	Status         string     `gorm:"column:status"`
 	ExpiresAt      time.Time  `gorm:"column:expires_at"`
 	DecidedAt      *time.Time `gorm:"column:decided_at"`
-	CreatedAt      time.Time  `gorm:"column:created_at"`
-	UpdatedAt      time.Time  `gorm:"column:updated_at"`
+	CreatedAt      time.Time  `gorm:"column:created_at;autoCreateTime:false"`
+	UpdatedAt      time.Time  `gorm:"column:updated_at;autoCreateTime:false;autoUpdateTime:false"`
 }
+
+func (pendingActionRow) TableName() string { return "pending_actions" }
 
 func (r pendingActionRow) domain() domain.PendingAction {
 	return domain.PendingAction{
@@ -51,20 +55,22 @@ func (r pendingActionRow) domain() domain.PendingAction {
 }
 
 type ledgerEntryRow struct {
-	ID              string    `gorm:"column:id"`
-	UserID          string    `gorm:"column:user_id"`
-	ActionID        string    `gorm:"column:action_id"`
+	ID              string    `gorm:"column:id;type:uuid;primaryKey"`
+	UserID          string    `gorm:"column:user_id;type:uuid"`
+	ActionID        string    `gorm:"column:action_id;type:uuid"`
 	EntryNo         int16     `gorm:"column:entry_no"`
 	EntryType       string    `gorm:"column:entry_type"`
 	AmountMinor     int64     `gorm:"column:amount_minor"`
-	Currency        string    `gorm:"column:currency"`
-	CategoryID      string    `gorm:"column:category_id"`
-	PaymentMethodID string    `gorm:"column:payment_method_id"`
+	Currency        string    `gorm:"column:currency;type:char(3)"`
+	CategoryID      string    `gorm:"column:category_id;type:uuid"`
+	PaymentMethodID string    `gorm:"column:payment_method_id;type:uuid"`
 	OccurredAt      time.Time `gorm:"column:occurred_at"`
 	Note            string    `gorm:"column:note"`
-	ReversesEntryID *string   `gorm:"column:reverses_entry_id"`
-	CreatedAt       time.Time `gorm:"column:created_at"`
+	ReversesEntryID *string   `gorm:"column:reverses_entry_id;type:uuid"`
+	CreatedAt       time.Time `gorm:"column:created_at;autoCreateTime:false"`
 }
+
+func (ledgerEntryRow) TableName() string { return "ledger_entries" }
 
 func (r ledgerEntryRow) domain() domain.LedgerEntry {
 	return domain.LedgerEntry{
@@ -97,33 +103,34 @@ func (p *Postgres) CreatePendingAction(
 	if err != nil {
 		return domain.PendingAction{}, fmt.Errorf("encode pending action payload: %w", err)
 	}
-	var row pendingActionRow
-	result := p.db.WithContext(ctx).Raw(`
-		INSERT INTO pending_actions (
-			id, user_id, conversation_id, kind, payload, status, expires_at, created_at, updated_at
-		) VALUES (
-			gen_random_uuid(), CAST(? AS uuid), CAST(? AS uuid), 'create_entry',
-			CAST(? AS jsonb), 'pending', ?, ?, ?
-		)
-		RETURNING `+pendingActionColumns,
-		userID, conversationID, string(payload), expiresAt, now, now,
-	).Scan(&row)
-	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrForeignKeyViolated) {
-			return domain.PendingAction{}, fmt.Errorf("%w: pending action references missing data", domain.ErrReferenceNotFound)
-		}
-		if errors.Is(result.Error, gorm.ErrDuplicatedKey) {
-			return domain.PendingAction{}, domain.ErrActionAlreadyPending
-		}
-		if errors.Is(result.Error, gorm.ErrCheckConstraintViolated) {
-			return domain.PendingAction{}, fmt.Errorf("%w: pending action violates a database constraint", domain.ErrInvalidInput)
-		}
-		return domain.PendingAction{}, fmt.Errorf("create pending action through GORM: %w", result.Error)
+	row := pendingActionRow{
+		ID:             uuid.NewString(),
+		UserID:         userID,
+		ConversationID: conversationID,
+		Kind:           "create_entry",
+		Payload:        payload,
+		Status:         string(domain.ActionPending),
+		ExpiresAt:      expiresAt,
+		CreatedAt:      now,
+		UpdatedAt:      now,
 	}
-	if result.RowsAffected != 1 {
-		return domain.PendingAction{}, fmt.Errorf("create pending action: affected %d rows", result.RowsAffected)
+	if err := p.db.WithContext(ctx).Create(&row).Error; err != nil {
+		return domain.PendingAction{}, mapCreateActionError(err)
 	}
 	return row.domain(), nil
+}
+
+func mapCreateActionError(err error) error {
+	if errors.Is(err, gorm.ErrForeignKeyViolated) {
+		return fmt.Errorf("%w: pending action references missing data", domain.ErrReferenceNotFound)
+	}
+	if errors.Is(err, gorm.ErrDuplicatedKey) {
+		return domain.ErrActionAlreadyPending
+	}
+	if errors.Is(err, gorm.ErrCheckConstraintViolated) {
+		return fmt.Errorf("%w: pending action violates a database constraint", domain.ErrInvalidInput)
+	}
+	return fmt.Errorf("create pending action through GORM: %w", err)
 }
 
 // ConfirmAction atomically consumes a pending action and posts its ledger
@@ -180,12 +187,13 @@ func (p *Postgres) ConfirmAction(
 			return err
 		}
 
-		update := tx.Exec(`
-			UPDATE pending_actions
-			SET status = 'confirmed', decided_at = ?, updated_at = ?
-			WHERE id = CAST(? AS uuid) AND user_id = CAST(? AS uuid) AND status = 'pending'`,
-			now, now, actionID, userID,
-		)
+		update := tx.Model(&pendingActionRow{}).
+			Where("id = ? AND user_id = ? AND status = ?", actionID, userID, domain.ActionPending).
+			Updates(map[string]any{
+				"status":     domain.ActionConfirmed,
+				"decided_at": now,
+				"updated_at": now,
+			})
 		if update.Error != nil {
 			return fmt.Errorf("mark action confirmed: %w", update.Error)
 		}
@@ -193,24 +201,22 @@ func (p *Postgres) ConfirmAction(
 			return fmt.Errorf("%w: concurrent state change", domain.ErrActionNotConfirmable)
 		}
 
-		var entryRow ledgerEntryRow
-		insert := tx.Raw(`
-			INSERT INTO ledger_entries (
-				id, user_id, action_id, entry_no, entry_type, amount_minor, currency,
-				category_id, payment_method_id, occurred_at, note, reverses_entry_id, created_at
-			) VALUES (
-				gen_random_uuid(), CAST(? AS uuid), CAST(? AS uuid), 1, ?, ?, ?,
-				CAST(? AS uuid), CAST(? AS uuid), ?, ?, NULL, ?
-			)
-			RETURNING `+ledgerEntryColumns,
-			action.UserID, action.ID, string(draft.EntryType), signedAmount, draft.Currency,
-			draft.CategoryID, draft.PaymentMethodID, draft.OccurredAt.UTC(), draft.Note, now,
-		).Scan(&entryRow)
-		if insert.Error != nil {
-			return fmt.Errorf("insert ledger entry through GORM: %w", insert.Error)
+		entryRow := ledgerEntryRow{
+			ID:              uuid.NewString(),
+			UserID:          action.UserID,
+			ActionID:        action.ID,
+			EntryNo:         1,
+			EntryType:       string(draft.EntryType),
+			AmountMinor:     signedAmount,
+			Currency:        draft.Currency,
+			CategoryID:      draft.CategoryID,
+			PaymentMethodID: draft.PaymentMethodID,
+			OccurredAt:      draft.OccurredAt.UTC(),
+			Note:            draft.Note,
+			CreatedAt:       now,
 		}
-		if insert.RowsAffected != 1 {
-			return fmt.Errorf("insert ledger entry: affected %d rows", insert.RowsAffected)
+		if err := tx.Create(&entryRow).Error; err != nil {
+			return fmt.Errorf("insert ledger entry through GORM: %w", err)
 		}
 
 		action.Status = domain.ActionConfirmed
@@ -258,12 +264,13 @@ func (p *Postgres) CancelAction(
 				expired = true
 				return nil
 			}
-			update := tx.Exec(`
-				UPDATE pending_actions
-				SET status = 'cancelled', decided_at = ?, updated_at = ?
-				WHERE id = CAST(? AS uuid) AND user_id = CAST(? AS uuid) AND status = 'pending'`,
-				now, now, actionID, userID,
-			)
+			update := tx.Model(&pendingActionRow{}).
+				Where("id = ? AND user_id = ? AND status = ?", actionID, userID, domain.ActionPending).
+				Updates(map[string]any{
+					"status":     domain.ActionCancelled,
+					"decided_at": now,
+					"updated_at": now,
+				})
 			if update.Error != nil {
 				return fmt.Errorf("cancel action: %w", update.Error)
 			}
@@ -290,27 +297,28 @@ func (p *Postgres) CancelAction(
 
 func getActionForUpdate(tx *gorm.DB, userID, actionID string) (pendingActionRow, error) {
 	var row pendingActionRow
-	result := tx.Raw(`
-		SELECT `+pendingActionColumns+`
-		FROM pending_actions
-		WHERE id = CAST(? AS uuid) AND user_id = CAST(? AS uuid)
-		FOR UPDATE`, actionID, userID).Scan(&row)
+	result := tx.Model(&pendingActionRow{}).
+		Select(pendingActionColumns).
+		Where("id = ? AND user_id = ?", actionID, userID).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
+		Take(&row)
+	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return pendingActionRow{}, domain.ErrNotFound
+	}
 	if result.Error != nil {
 		return pendingActionRow{}, fmt.Errorf("load pending action through GORM: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return pendingActionRow{}, domain.ErrNotFound
 	}
 	return row, nil
 }
 
 func expireAction(tx *gorm.DB, actionID, userID string, now time.Time) error {
-	result := tx.Exec(`
-		UPDATE pending_actions
-		SET status = 'expired', decided_at = ?, updated_at = ?
-		WHERE id = CAST(? AS uuid) AND user_id = CAST(? AS uuid) AND status = 'pending'`,
-		now, now, actionID, userID,
-	)
+	result := tx.Model(&pendingActionRow{}).
+		Where("id = ? AND user_id = ? AND status = ?", actionID, userID, domain.ActionPending).
+		Updates(map[string]any{
+			"status":     domain.ActionExpired,
+			"decided_at": now,
+			"updated_at": now,
+		})
 	if result.Error != nil {
 		return fmt.Errorf("expire action: %w", result.Error)
 	}
@@ -322,17 +330,16 @@ func expireAction(tx *gorm.DB, actionID, userID string, now time.Time) error {
 
 func getEntryByActionID(tx *gorm.DB, userID, actionID string) (ledgerEntryRow, error) {
 	var row ledgerEntryRow
-	result := tx.Raw(`
-		SELECT `+ledgerEntryColumns+`
-		FROM ledger_entries
-		WHERE action_id = CAST(? AS uuid) AND user_id = CAST(? AS uuid)
-		ORDER BY entry_no
-		LIMIT 1`, actionID, userID).Scan(&row)
+	result := tx.Model(&ledgerEntryRow{}).
+		Select(ledgerEntryColumns).
+		Where("action_id = ? AND user_id = ?", actionID, userID).
+		Order("entry_no").
+		Take(&row)
+	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
+		return ledgerEntryRow{}, domain.ErrLedgerInconsistent
+	}
 	if result.Error != nil {
 		return ledgerEntryRow{}, fmt.Errorf("load ledger entry through GORM: %w", result.Error)
-	}
-	if result.RowsAffected == 0 {
-		return ledgerEntryRow{}, domain.ErrLedgerInconsistent
 	}
 	return row, nil
 }
