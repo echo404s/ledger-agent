@@ -10,9 +10,11 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/echo404/ledger-agent/internal/biztime"
 	"github.com/echo404/ledger-agent/internal/config"
 	"github.com/echo404/ledger-agent/internal/dao"
 	"github.com/echo404/ledger-agent/internal/handler"
@@ -39,6 +41,10 @@ func run(configPath string) error {
 	}
 	logger := newLogger(cfg)
 	slog.SetDefault(logger)
+	clock, err := biztime.New(cfg.Timezone)
+	if err != nil {
+		return fmt.Errorf("load business timezone: %w", err)
+	}
 
 	if cfg.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
@@ -65,7 +71,9 @@ func run(configPath string) error {
 
 	healthService := service.NewHealthService(postgres, cfg.Database.HealthTimeout)
 	healthHandler := handler.NewHealthHandler(version, healthService)
-	httpRouter := router.New(router.Dependencies{Health: healthHandler})
+	ledgerService := service.NewLedgerService(postgres, clock, 24*time.Hour)
+	ledgerHandler := handler.NewLedgerHandler(ledgerService)
+	httpRouter := router.New(router.Dependencies{Health: healthHandler, Ledger: ledgerHandler})
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,
 		Handler:           httpRouter,

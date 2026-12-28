@@ -1,0 +1,89 @@
+// Package response defines the common API envelope, business codes, and
+// handler helpers. Business responses use HTTP 200 and carry their outcome in
+// the JSON code field; infrastructure health probes are intentionally separate.
+package response
+
+import (
+	"net/http"
+
+	"github.com/gin-gonic/gin"
+)
+
+// BusinessCode is a stable numeric code returned to API clients.
+type BusinessCode int
+
+const (
+	CodeSuccess              BusinessCode = 0
+	CodeInvalidRequest       BusinessCode = 10001
+	CodeInvalidInput         BusinessCode = 10002
+	CodeReferenceNotFound    BusinessCode = 10003
+	CodeRouteNotFound        BusinessCode = 10004
+	CodeMethodNotAllowed     BusinessCode = 10005
+	CodeActionNotFound       BusinessCode = 20001
+	CodeActionExpired        BusinessCode = 20002
+	CodeActionNotConfirmable BusinessCode = 20003
+	CodeActionNotCancellable BusinessCode = 20004
+	CodeActionAlreadyPending BusinessCode = 20005
+	CodeLedgerInconsistent   BusinessCode = 30001
+	CodeInternalError        BusinessCode = 99999
+)
+
+// Envelope is the single response shape for business APIs.
+type Envelope struct {
+	Code    BusinessCode `json:"code"`
+	Message string       `json:"message"`
+	Data    any          `json:"data,omitempty"`
+}
+
+// Message returns the default human-readable message for a business code.
+func (c BusinessCode) Message() string {
+	switch c {
+	case CodeSuccess:
+		return "success"
+	case CodeInvalidRequest:
+		return "请求参数格式错误"
+	case CodeInvalidInput:
+		return "请求参数校验失败"
+	case CodeReferenceNotFound:
+		return "引用的数据不存在"
+	case CodeRouteNotFound:
+		return "接口不存在"
+	case CodeMethodNotAllowed:
+		return "请求方法不被允许"
+	case CodeActionNotFound:
+		return "待确认动作不存在"
+	case CodeActionExpired:
+		return "待确认动作已过期"
+	case CodeActionNotConfirmable:
+		return "当前状态不允许确认"
+	case CodeActionNotCancellable:
+		return "当前状态不允许取消"
+	case CodeActionAlreadyPending:
+		return "当前会话已有待确认动作"
+	case CodeLedgerInconsistent:
+		return "已确认动作缺少对应流水"
+	default:
+		return "服务器内部错误"
+	}
+}
+
+// OK writes a successful business response with HTTP 200.
+func OK(c *gin.Context, data any) {
+	c.JSON(http.StatusOK, Envelope{
+		Code:    CodeSuccess,
+		Message: CodeSuccess.Message(),
+		Data:    data,
+	})
+}
+
+// Fail writes a failed business response with HTTP 200. An empty message uses
+// the code's default message.
+func Fail(c *gin.Context, code BusinessCode, message string) {
+	if message == "" {
+		message = code.Message()
+	}
+	c.JSON(http.StatusOK, Envelope{
+		Code:    code,
+		Message: message,
+	})
+}
