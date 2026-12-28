@@ -36,5 +36,9 @@ func New(dependencies Dependencies) *gin.Engine {
 	engine.POST("/api/v1/actions/manual", dependencies.Ledger.CreateManualEntry)
 	engine.POST("/api/v1/actions/:id/confirm", dependencies.Ledger.ConfirmAction)
 	engine.POST("/api/v1/actions/:id/cancel", dependencies.Ledger.CancelAction)
+	engine.POST("/api/v1/entries/:id/reverse", dependencies.Ledger.RequestEntryReversal)
+	engine.POST("/api/v1/entries/:id/correct", dependencies.Ledger.RequestEntryCorrection)
+	engine.GET("/api/v1/entries", dependencies.Ledger.ListEntries)
+	engine.GET("/api/v1/reports/categories", dependencies.Ledger.PeriodCategoryReport)
 	return engine
 }

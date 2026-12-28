@@ -36,7 +36,7 @@ test-domain: ## Run the requested amount and timezone unit tests
 	go test -race ./internal/money ./internal/biztime
 
 test-ledger: ## Run PostgreSQL ledger acceptance tests using TEST_DATABASE_URL
-	TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test -race ./internal/dao -run 'Test(ConcurrentConfirmCreatesSingleEntry|ConfirmRollbackLeavesNoPartialState|ActionStateMachine|PostedLedgerEntryCannotBeMutated)' -v
+	TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test -race ./internal/dao -v
 
 build: ## Build server and migration binaries into bin/
 	go build -trimpath -o bin/ledger-agent ./cmd/server

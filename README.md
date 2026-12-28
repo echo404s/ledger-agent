@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：工程基础、账本领域基础和账本写入主线已经完成。仓库包含 YAML 配置、HTTP 健康检查、PostgreSQL、可回滚迁移、核心账本表及约束、精确金额与时区工具、手动新增草稿、待确认动作状态机、原子确认与幂等、不可变流水，以及 Docker Compose、Makefile 与 CI。
+> 当前进度：工程基础、账本领域基础、账本写入主线和冲正查询阶段已经完成。仓库现已支持手动新增、原子确认与幂等、不可变流水、全额冲正删除、冲正加替换流水的原子更正、流水筛选、按周期和分类聚合。
 
 ## 一条命令启动
 
@@ -151,7 +151,7 @@ make test-domain
 go test -race ./internal/money ./internal/biztime
 ```
 
-账本写入的 PostgreSQL 验收测试在 `internal/dao/ledger_acceptance_test.go`，覆盖并发确认只产生一笔、确认插入失败回滚无半成品、取消/过期状态机与流水不可修改。先确保 Compose 的 PostgreSQL 正在运行，再执行：
+PostgreSQL 验收测试位于 `internal/dao/*_acceptance_test.go`，覆盖并发确认、失败回滚、状态机、不可变流水、删除冲正、修改替换、跨月报表和分类筛选。先确保 Compose 的 PostgreSQL 正在运行，再执行：
 
 ```bash
 make test-ledger
@@ -190,6 +190,15 @@ make test-ledger
 状态机只允许 `pending → confirmed`、`pending → cancelled`、`pending → expired`；`confirmed`、`cancelled`、`expired`、`superseded` 是终态。确认时若发现过期，会先把动作原子标记为 `expired` 再返回业务错误码 `20002`。插入流水若因外键等原因失败，状态更新随事务一起回滚，动作仍为 `pending`，不会出现“已确认但没有流水”的半成品。
 
 即使请求体不是合法 JSON、字段类型错误或 `ShouldBindJSON` 失败，HTTP 状态码仍为 200，响应体为 `{"code":10001,"message":"请求参数格式错误"}`。Handler 直接调用 `c.ShouldBindJSON`，失败时显式调用 `response.Fail`，不额外封装 Gin 的绑定方法。
+
+### 冲正、更正、流水查询与报表
+
+- `POST /api/v1/entries/:id/reverse`：请求体为 `{"user_id":"用户 UUID","conversation_id":"会话 UUID"}`，创建“删除”待确认动作。确认后只插入一条 `reversal`：金额为原流水相反数，分类、支付方式和 `occurred_at` 与原流水一致，并写入 `reverses_entry_id`。原流水保留。
+- `POST /api/v1/entries/:id/correct`：请求体包含 `user_id`、`conversation_id`、`entry_type`、`amount`、`category_id`、`payment_method_id`、`occurred_at`、`note`，创建“修改”待确认动作。确认时在同一个事务中锁定原流水、检查未冲正，更新动作状态并插入两条流水：`entry_no = 1` 的全额冲正与 `entry_no = 2` 的新值。任一插入失败，动作状态和已写流水全部回滚。
+- `GET /api/v1/entries`：查询不可变流水。参数支持 `user_id`（必填）、`start`/`end`（RFC3339，半开区间）、`category_id`、`payment_method_id`、`entry_type`（可逗号分隔）、`limit`（默认 50，最大 200）和 `offset`。
+- `GET /api/v1/reports/categories`：参数 `user_id`、`period`（`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`）及可选 `reference`（RFC3339，缺省当前时间）。报表返回周期边界、净收入 `income_minor`、净支出 `expense_minor`、净额 `net_minor = income_minor - expense_minor`，以及各分类的带符号净额 `amount_minor` 和流水条数。
+
+冲正沿用原流水的发生时间，因此会抵消原所属月份。更正后的替换流水可以使用新的金额、分类、支付方式或时间，因而允许跨分类、跨月调整。已有冲正流水的原记录不能再次冲正或更正；冲正流水本身也不能作为更正目标。
 
 ## 本地开发
 

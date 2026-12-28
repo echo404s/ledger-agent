@@ -7,6 +7,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/echo404/ledger-agent/internal/biztime"
 	"github.com/echo404/ledger-agent/internal/domain"
 	"github.com/echo404/ledger-agent/internal/response"
 	"github.com/echo404/ledger-agent/internal/service"
@@ -17,6 +18,10 @@ type LedgerService interface {
 	CreateManualEntry(ctx context.Context, input service.CreateManualEntryInput) (domain.PendingAction, error)
 	ConfirmAction(ctx context.Context, userID, actionID string) (domain.Confirmation, error)
 	CancelAction(ctx context.Context, userID, actionID string) (domain.PendingAction, error)
+	RequestEntryReversal(ctx context.Context, userID, conversationID, entryID string) (domain.PendingAction, error)
+	RequestEntryCorrection(ctx context.Context, input service.EntryCorrectionInput) (domain.PendingAction, error)
+	ListEntries(ctx context.Context, filter domain.LedgerFilter) ([]domain.LedgerEntry, error)
+	PeriodCategoryReport(ctx context.Context, userID string, period biztime.Period, reference time.Time) (domain.PeriodReport, error)
 }
 
 // LedgerHandler exposes manual draft creation and action decisions.
@@ -117,6 +122,12 @@ func writeLedgerError(c *gin.Context, err error) {
 		response.Fail(c, response.CodeActionAlreadyPending, "")
 	case errors.Is(err, domain.ErrLedgerInconsistent):
 		response.Fail(c, response.CodeLedgerInconsistent, "")
+	case errors.Is(err, domain.ErrEntryNotFound):
+		response.Fail(c, response.CodeEntryNotFound, "")
+	case errors.Is(err, domain.ErrEntryAlreadyReversed):
+		response.Fail(c, response.CodeEntryAlreadyReversed, "")
+	case errors.Is(err, domain.ErrEntryNotCorrectable):
+		response.Fail(c, response.CodeEntryNotCorrectable, "")
 	default:
 		response.Fail(c, response.CodeInternalError, "")
 	}

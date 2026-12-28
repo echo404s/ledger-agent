@@ -25,6 +25,16 @@ type LedgerRepository interface {
 	) (domain.PendingAction, error)
 	ConfirmAction(ctx context.Context, userID, actionID string, now time.Time) (domain.Confirmation, error)
 	CancelAction(ctx context.Context, userID, actionID string, now time.Time) (domain.PendingAction, error)
+	CreateCorrectionAction(
+		ctx context.Context,
+		userID string,
+		conversationID string,
+		payload domain.CorrectionDraft,
+		now time.Time,
+		expiresAt time.Time,
+	) (domain.PendingAction, error)
+	ListEntries(ctx context.Context, filter domain.LedgerFilter) ([]domain.LedgerEntry, error)
+	AggregateByCategory(ctx context.Context, userID string, start, end time.Time) ([]domain.CategoryAggregate, error)
 }
 
 // LedgerService orchestrates manual drafts and confirmation decisions.
@@ -71,19 +81,7 @@ func (s *LedgerService) CreateManualEntry(ctx context.Context, input CreateManua
 		return domain.PendingAction{}, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
 	}
 	now := s.now().UTC()
-	occurredAt := input.OccurredAt
-	if occurredAt.IsZero() {
-		occurredAt = now.In(s.clock.Location())
-	}
-	draft := domain.EntryDraft{
-		EntryType:       domain.EntryType(input.EntryType),
-		AmountMinor:     amountMinor,
-		Currency:        "CNY",
-		CategoryID:      input.CategoryID,
-		PaymentMethodID: input.PaymentMethodID,
-		OccurredAt:      occurredAt,
-		Note:            input.Note,
-	}
+	draft := s.entryDraft(input.EntryType, amountMinor, input.CategoryID, input.PaymentMethodID, input.OccurredAt, input.Note, now)
 	if err := draft.Validate(); err != nil {
 		return domain.PendingAction{}, err
 	}
@@ -95,6 +93,29 @@ func (s *LedgerService) CreateManualEntry(ctx context.Context, input CreateManua
 		now,
 		now.Add(s.draftTTL),
 	)
+}
+
+func (s *LedgerService) entryDraft(
+	entryType string,
+	amountMinor int64,
+	categoryID string,
+	paymentMethodID string,
+	occurredAt time.Time,
+	note string,
+	now time.Time,
+) domain.EntryDraft {
+	if occurredAt.IsZero() {
+		occurredAt = now.In(s.clock.Location())
+	}
+	return domain.EntryDraft{
+		EntryType:       domain.EntryType(entryType),
+		AmountMinor:     amountMinor,
+		Currency:        "CNY",
+		CategoryID:      categoryID,
+		PaymentMethodID: paymentMethodID,
+		OccurredAt:      occurredAt,
+		Note:            note,
+	}
 }
 
 // ConfirmAction confirms a pending action and returns its posted entry.

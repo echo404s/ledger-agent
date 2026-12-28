@@ -41,6 +41,9 @@
 | 20004 | `CodeActionNotCancellable` | 当前动作状态不允许取消 |
 | 20005 | `CodeActionAlreadyPending` | 当前会话已存在待确认动作 |
 | 30001 | `CodeLedgerInconsistent` | 已确认动作缺少对应流水，数据不一致 |
+| 30002 | `CodeEntryNotFound` | 要冲正或更正的流水不存在，或不属于当前用户 |
+| 30003 | `CodeEntryAlreadyReversed` | 该流水已经被冲正，不能再次冲正或更正 |
+| 30004 | `CodeEntryNotCorrectable` | 冲正流水不能再作为冲正或更正目标 |
 | 99999 | `CodeInternalError` | 未分类的内部错误或 panic |
 
 ## 公共方法
