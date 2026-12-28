@@ -19,6 +19,9 @@ const (
 	CodeReferenceNotFound    BusinessCode = 10003
 	CodeRouteNotFound        BusinessCode = 10004
 	CodeMethodNotAllowed     BusinessCode = 10005
+	CodeUnauthorized         BusinessCode = 40001
+	CodeInvalidCredentials   BusinessCode = 40002
+	CodeUsernameTaken        BusinessCode = 40003
 	CodeActionNotFound       BusinessCode = 20001
 	CodeActionExpired        BusinessCode = 20002
 	CodeActionNotConfirmable BusinessCode = 20003
@@ -53,6 +56,12 @@ func (c BusinessCode) Message() string {
 		return "接口不存在"
 	case CodeMethodNotAllowed:
 		return "请求方法不被允许"
+	case CodeUnauthorized:
+		return "未登录或会话已失效"
+	case CodeInvalidCredentials:
+		return "用户名或密码错误"
+	case CodeUsernameTaken:
+		return "用户名已存在"
 	case CodeActionNotFound:
 		return "待确认动作不存在"
 	case CodeActionExpired:

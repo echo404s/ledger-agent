@@ -50,6 +50,7 @@ jobs:
         run: |
           go build -trimpath -o bin/ledger-agent ./cmd/server
           go build -trimpath -o bin/ledger-migrate ./cmd/migrate
+          go build -trimpath -o bin/ledger-bootstrap ./cmd/bootstrap
 
   compose-smoke:
     name: One-command Docker Compose startup

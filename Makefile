@@ -2,7 +2,7 @@
 CONFIG ?= configs/dev/config.yaml
 TEST_DATABASE_URL ?= postgres://ledger:ledger_local_password@127.0.0.1:5432/ledger?sslmode=disable
 
-.PHONY: help up down restart logs ps health vet fmt-check build test-domain test-ledger migrate-up migrate-down run clean
+.PHONY: help up down restart logs ps health vet fmt-check build test-domain test-ledger migrate-up migrate-down test-env-up test-env-down run clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -41,12 +41,19 @@ test-ledger: ## Run PostgreSQL ledger acceptance tests using TEST_DATABASE_URL
 build: ## Build server and migration binaries into bin/
 	go build -trimpath -o bin/ledger-agent ./cmd/server
 	go build -trimpath -o bin/ledger-migrate ./cmd/migrate
+	go build -trimpath -o bin/ledger-bootstrap ./cmd/bootstrap
 
 migrate-up: ## Apply all pending migrations using CONFIG
 	go run ./cmd/migrate -config $(CONFIG) -direction up
 
 migrate-down: ## Roll back one migration using CONFIG
 	go run ./cmd/migrate -config $(CONFIG) -direction down -steps 1
+
+test-env-up: ## Deploy the isolated test environment on port 8081
+	docker compose -f compose.test.yaml up --build -d --wait
+
+test-env-down: ## Stop the isolated test environment, preserving its volume
+	docker compose -f compose.test.yaml down
 
 run: build ## Run the server with CONFIG (default: configs/dev/config.yaml)
 	./bin/ledger-agent -config $(CONFIG)

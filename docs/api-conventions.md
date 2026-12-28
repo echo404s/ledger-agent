@@ -35,6 +35,9 @@
 | 10003 | `CodeReferenceNotFound` | 引用的用户、会话、分类或支付方式不存在 |
 | 10004 | `CodeRouteNotFound` | 请求的接口不存在 |
 | 10005 | `CodeMethodNotAllowed` | 接口存在，但 HTTP 方法不允许 |
+| 40001 | `CodeUnauthorized` | 未登录，或会话过期、被撤销 |
+| 40002 | `CodeInvalidCredentials` | 用户名或密码错误 |
+| 40003 | `CodeUsernameTaken` | 创建用户时用户名已存在 |
 | 20001 | `CodeActionNotFound` | 待确认动作不存在或不属于当前用户 |
 | 20002 | `CodeActionExpired` | 待确认动作已经过期 |
 | 20003 | `CodeActionNotConfirmable` | 当前动作状态不允许确认 |

@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：工程基础、账本领域基础、账本写入主线和冲正查询阶段已经完成。仓库现已支持手动新增、原子确认与幂等、不可变流水、全额冲正删除、冲正加替换流水的原子更正、流水筛选、按周期和分类聚合。
+> 当前进度：登录会话、手机手动录入页面和独立测试环境部署已经完成。不连接任何模型即可在手机完成登录、手动新增、确认、查账、删除冲正、修改更正与周期报表。
 
 ## 一条命令启动
 
@@ -15,6 +15,15 @@ docker compose up --build --detach --wait
 ```
 
 该命令会构建 Go 镜像，启动 PostgreSQL，等待数据库健康，启动应用并自动执行迁移，最后等待应用健康检查通过。首次构建需要下载 Go 模块、Docker 基础镜像和 PostgreSQL 镜像。
+
+首次启动后创建本地登录账号及默认分类、支付方式和手动记账会话：
+
+```bash
+docker compose exec app /usr/local/bin/ledger-bootstrap \
+  -config /app/configs/dev/compose.yaml -username admin -password '请替换为至少8位密码'
+```
+
+浏览器打开 `http://127.0.0.1:8080/` 即可进入手机适配的手动记账页面。
 
 Docker 构建容器不会继承宿主机的 `go env`。镜像构建默认通过 `https://goproxy.cn,direct` 下载 Go 模块，并为模块与编译缓存使用 BuildKit cache mount。需要切换代理时可在构建时覆盖，例如：
 
@@ -79,6 +88,11 @@ database:
   health_timeout: 2s
 
 shutdown_timeout: 10s
+
+auth:
+  session_ttl: 168h
+  cookie_secure: false
+  cookie_same_site: lax
 ```
 
 | 配置项 | 说明 |
@@ -94,8 +108,28 @@ shutdown_timeout: 10s
 | `database.connect_timeout` | 启动时等待数据库可用的上限 |
 | `database.health_timeout` | 每次就绪探针的查询上限 |
 | `shutdown_timeout` | SIGINT/SIGTERM 后优雅退出上限 |
+| `auth.session_ttl` | 登录会话有效期 |
+| `auth.cookie_secure` | 会话 Cookie 是否仅通过 HTTPS 发送；生产必须为 `true` |
+| `auth.cookie_same_site` | Cookie SameSite：`lax`、`strict` 或 `none` |
 
 `dev` 配置只保存本地开发凭据，Compose 数据库服务使用同一组本地值。`test` 使用独立端口和数据库名，防止与开发数据混用。`prod/config.yaml` 中的 `database.internal`、`ledger_app`、`REPLACE_WITH_PRODUCTION_SECRET` 都是部署前必须替换的占位符；真实生产配置应放在仓库外或 `.gitignore` 覆盖的 `configs/prod/*.local.yaml`、`configs/prod/*.secret.yaml`。部署时还应限制数据库网络暴露，并按实际 TLS 终止方式设置 `database.ssl_mode`。
+
+## 手机页面与独立测试环境
+
+页面资源通过 Go `embed` 打包，无 Node 构建、无外部 CDN、无模型依赖。页面包含登录、支出/收入手动表单、待确认卡片、流水列表、删除、修改、分类与周期报表。
+
+测试环境使用独立服务名、数据卷和端口：
+
+```bash
+docker compose -f compose.test.yaml up --build --detach --wait
+docker compose -f compose.test.yaml exec app /usr/local/bin/ledger-bootstrap \
+  -config /app/configs/test/compose.yaml -username testuser -password 'TestPass123!'
+```
+
+- 电脑访问：`http://127.0.0.1:8081/`。
+- 同一局域网或私有网络中的手机访问：`http://电脑局域网IP:8081/`。
+- 停止测试环境：`docker compose -f compose.test.yaml down`；删除测试数据卷加 `--volumes`。
+- 测试配置的 Cookie 为 `secure: false`，仅用于本机或可信私有网络上的 HTTP 验收，不应直接暴露公网或保存真实敏感账目。生产环境应启用 HTTPS 与 `cookie_secure: true`。
 
 ## 启动时发生什么
 
@@ -165,13 +199,19 @@ make test-ledger
 
 ### 手动记账与确认
 
-当前阶段提供三个业务 API，均使用 JSON，并遵循 [API 业务码与统一响应约定](docs/api-conventions.md)：HTTP 状态码统一为 200，成功为 `code = 0`，失败根据业务码判断；`data` 承载成功数据。`user_id`、`conversation_id`、`category_id`、`payment_method_id` 必须是数据库中已存在的 UUID。
+业务 API 均使用 JSON，并遵循 [API 业务码与统一响应约定](docs/api-conventions.md)：HTTP 状态码统一为 200，成功为 `code = 0`，失败根据业务码判断。除登录外，`/api/v1` 业务接口都要求有效的 HttpOnly `ledger_session` Cookie；当前用户来自服务端会话，不能通过请求体伪造 `user_id`。`conversation_id`、`category_id`、`payment_method_id` 必须是当前用户已有的 UUID。
+
+认证接口：
+
+- `POST /api/v1/auth/login`：`{"username":"...","password":"..."}`，成功后设置会话 Cookie。
+- `POST /api/v1/auth/logout`：撤销当前会话并清除 Cookie。
+- `GET /api/v1/auth/me`：返回当前用户。
+- `GET /api/v1/meta`：返回当前用户、默认手动记账会话、支付方式和分类，供手机页面使用。
 
 - `POST /api/v1/actions/manual`：手动新增收入或支出草稿，成功响应 `data` 为状态 `pending` 的动作，不写流水。
 
   ```json
   {
-    "user_id": "用户 UUID",
     "conversation_id": "会话 UUID",
     "entry_type": "expense",
     "amount": "28.50",
@@ -184,8 +224,8 @@ make test-ledger
 
   `occurred_at` 可省略，省略时使用当前时间；`note` 最长 500 个字符。金额经过 `money.ParseAmount` 解析为整数分，支出最终写为负数、收入写为正数。
 
-- `POST /api/v1/actions/:id/confirm`：请求体为 `{"user_id":"用户 UUID"}`。对 `pending` 且未过期的动作，在同一数据库事务内加行锁、条件更新为 `confirmed` 并插入唯一流水。重复确认或并发确认返回同一 `entry.id`，不会重复入账。
-- `POST /api/v1/actions/:id/cancel`：请求体同上。只允许取消 `pending` 动作，重复取消幂等；已确认、已过期、已替代动作返回业务错误码 `20004`。
+- `POST /api/v1/actions/:id/confirm`：无请求体。对 `pending` 且未过期的动作，在同一数据库事务内加行锁、条件更新为 `confirmed` 并插入唯一流水。重复确认或并发确认返回同一 `entry.id`，不会重复入账。
+- `POST /api/v1/actions/:id/cancel`：无请求体。只允许取消 `pending` 动作，重复取消幂等；已确认、已过期、已替代动作返回业务错误码 `20004`。
 
 状态机只允许 `pending → confirmed`、`pending → cancelled`、`pending → expired`；`confirmed`、`cancelled`、`expired`、`superseded` 是终态。确认时若发现过期，会先把动作原子标记为 `expired` 再返回业务错误码 `20002`。插入流水若因外键等原因失败，状态更新随事务一起回滚，动作仍为 `pending`，不会出现“已确认但没有流水”的半成品。
 
@@ -193,10 +233,10 @@ make test-ledger
 
 ### 冲正、更正、流水查询与报表
 
-- `POST /api/v1/entries/:id/reverse`：请求体为 `{"user_id":"用户 UUID","conversation_id":"会话 UUID"}`，创建“删除”待确认动作。确认后只插入一条 `reversal`：金额为原流水相反数，分类、支付方式和 `occurred_at` 与原流水一致，并写入 `reverses_entry_id`。原流水保留。
-- `POST /api/v1/entries/:id/correct`：请求体包含 `user_id`、`conversation_id`、`entry_type`、`amount`、`category_id`、`payment_method_id`、`occurred_at`、`note`，创建“修改”待确认动作。确认时在同一个事务中锁定原流水、检查未冲正，更新动作状态并插入两条流水：`entry_no = 1` 的全额冲正与 `entry_no = 2` 的新值。任一插入失败，动作状态和已写流水全部回滚。
-- `GET /api/v1/entries`：查询不可变流水。参数支持 `user_id`（必填）、`start`/`end`（RFC3339，半开区间）、`category_id`、`payment_method_id`、`entry_type`（可逗号分隔）、`limit`（默认 50，最大 200）和 `offset`。
-- `GET /api/v1/reports/categories`：参数 `user_id`、`period`（`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`）及可选 `reference`（RFC3339，缺省当前时间）。报表返回周期边界、净收入 `income_minor`、净支出 `expense_minor`、净额 `net_minor = income_minor - expense_minor`，以及各分类的带符号净额 `amount_minor` 和流水条数。
+- `POST /api/v1/entries/:id/reverse`：请求体为 `{"conversation_id":"会话 UUID"}`，创建“删除”待确认动作。确认后只插入一条 `reversal`：金额为原流水相反数，分类、支付方式和 `occurred_at` 与原流水一致，并写入 `reverses_entry_id`。原流水保留。
+- `POST /api/v1/entries/:id/correct`：请求体包含 `conversation_id`、`entry_type`、`amount`、`category_id`、`payment_method_id`、`occurred_at`、`note`，创建“修改”待确认动作。确认时在同一个事务中锁定原流水、检查未冲正，更新动作状态并插入两条流水：`entry_no = 1` 的全额冲正与 `entry_no = 2` 的新值。任一插入失败，动作状态和已写流水全部回滚。
+- `GET /api/v1/entries`：查询当前用户的不可变流水。参数支持 `start`/`end`（RFC3339，半开区间）、`category_id`、`payment_method_id`、`entry_type`（可逗号分隔）、`limit`（默认 50，最大 200）和 `offset`。
+- `GET /api/v1/reports/categories`：当前用户报表。参数 `period`（`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`）及可选 `reference`（RFC3339，缺省当前时间）。
 
 冲正沿用原流水的发生时间，因此会抵消原所属月份。更正后的替换流水可以使用新的金额、分类、支付方式或时间，因而允许跨分类、跨月调整。已有冲正流水的原记录不能再次冲正或更正；冲正流水本身也不能作为更正目标。
 
@@ -244,6 +284,7 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 ```text
 cmd/server/              进程入口、启动与优雅退出
 cmd/migrate/             手工升级与回滚迁移命令
+cmd/bootstrap/           创建首个用户、默认分类/支付方式与手动记账会话
 configs/dev/             开发环境：本机与 Docker Compose 配置
 configs/test/            独立测试环境配置
 configs/prod/            生产环境模板与本地私有配置位置
@@ -251,6 +292,8 @@ internal/config/         YAML 加载、严格校验与连接串构造
 internal/router/         中间件、路由表与 handler 绑定
 internal/handler/        HTTP 请求响应适配
 internal/response/       统一响应结构、业务码及成功/失败公共方法
+internal/security/       Argon2id 密码哈希与会话令牌
+web/                     嵌入式手机手动记账页面与静态资源
 internal/service/        应用用例编排、超时策略
 internal/domain/         账本实体、状态枚举与业务不变量
 internal/dao/            GORM PostgreSQL 访问、可逆迁移、动作与流水事务

@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <title>ledger-agent · 一句话记账</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main class="shell">
+    <section id="login-view" class="card login-card">
+      <div class="brand"><span class="brand-mark">账</span><div><h1>ledger-agent</h1><p>个人记账，不依赖模型也能完成</p></div></div>
+      <form id="login-form" class="stack">
+        <label>用户名<input id="login-username" name="username" autocomplete="username" required></label>
+        <label>密码<input id="login-password" name="password" type="password" autocomplete="current-password" required></label>
+        <button class="primary" type="submit">登录</button>
+        <p id="login-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <div id="app-view" hidden>
+      <header class="topbar">
+        <div class="brand"><span class="brand-mark">账</span><div><strong>ledger-agent</strong><small id="current-user"></small></div></div>
+        <button id="logout-btn" class="ghost" type="button">退出</button>
+      </header>
+
+      <section class="card">
+        <div class="section-head"><div><h2 id="form-title">手动记一笔</h2><p id="form-hint" class="muted">输入后先生成草稿，确认后才入账</p></div></div>
+        <form id="entry-form" class="entry-grid">
+          <label>类型<select id="entry-type"><option value="expense">支出</option><option value="income">收入</option></select></label>
+          <label>金额（元）<input id="entry-amount" inputmode="decimal" placeholder="28.50" autocomplete="off" required></label>
+          <label>分类<select id="entry-category" required></select></label>
+          <label>支付方式<select id="entry-payment" required></select></label>
+          <label class="wide">发生时间<input id="entry-time" type="datetime-local" required></label>
+          <label class="wide">备注<input id="entry-note" maxlength="500" placeholder="例如：午饭牛肉面"></label>
+          <div class="wide actions"><button class="primary" type="submit" id="entry-submit">生成记账草稿</button><button class="ghost" type="button" id="cancel-edit" hidden>取消修改</button></div>
+        </form>
+      </section>
+
+      <section id="pending-section" class="card pending" hidden>
+        <div class="section-head"><h2 id="pending-title">请确认</h2><span class="pill">待确认</span></div>
+        <div id="pending-body" class="pending-body"></div>
+        <div class="actions"><button id="confirm-btn" class="primary" type="button">确认入账</button><button id="cancel-action-btn" class="ghost" type="button">取消</button></div>
+      </section>
+
+      <section class="card">
+        <div class="section-head"><h2>本期报表</h2><select id="report-period" aria-label="报表周期"><option value="today">今天</option><option value="this_week">本周</option><option value="this_month" selected>本月</option><option value="last_month">上月</option></select></div>
+        <div id="report-summary" class="summary-grid"></div>
+        <div id="report-categories" class="category-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="section-head"><h2>账本流水</h2><button id="refresh-btn" class="ghost" type="button">刷新</button></div>
+        <div id="entries" class="entry-list"><p class="muted">加载中…</p></div>
+      </section>
+    </div>
+  </main>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
