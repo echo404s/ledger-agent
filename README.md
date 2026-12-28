@@ -224,9 +224,11 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 | Router | `internal/router` | 中间件、URL 与 HTTP 方法、路由到 handler 的绑定 | 业务逻辑、响应结构、数据库访问 |
 | Handler | `internal/handler` | 调用公共绑定方法、调用 service、把领域错误映射为业务码 | SQL、连接池、直接编排领域规则 |
 | Service | `internal/service` | 应用用例编排、业务规则、超时与策略；通过自己声明的窄接口依赖持久化能力 | Gin 类型、HTTP 状态码、具体数据库驱动 |
-| DAO | `internal/dao` | 连接池、查询、事务、数据库迁移和持久化实现 | HTTP 请求响应、业务用例编排 |
+| DAO | `internal/dao` | 基于 GORM 的连接池、查询、事务、数据库迁移和持久化实现 | HTTP 请求响应、业务用例编排 |
 
-`cmd/server/main.go` 是组合根：创建 `dao.Postgres`，注入 `service.HealthService`，再注入 `handler.HealthHandler` 与 `router.New`。上层只依赖下层能力，DAO 不反向依赖 service 或 handler。迁移 SQL 位于 `internal/dao/sql`。
+`cmd/server/main.go` 是组合根：创建 `dao.Postgres`，注入 `service.HealthService` 与 `service.LedgerService`，再注入对应 Handler 与 `router.New`。上层只依赖下层能力，DAO 不反向依赖 service 或 handler。迁移 SQL 位于 `internal/dao/sql`。
+
+数据访问统一使用 GORM：`dao.Postgres` 私有持有 `*gorm.DB`，通过 `gorm.io/driver/postgres` 连接 PostgreSQL；连接池容量通过底层 `sql.DB` 设置。迁移使用 GORM 的 `Connection`、`Transaction`、`Exec`、`Raw`，账本写入使用 GORM 显式事务、行锁查询和参数绑定，所有 DAO 与验收测试均不直接依赖 `pgx` API。`go.mod` 中的 `pgx` 仅作为 GORM PostgreSQL 驱动的间接依赖存在。
 
 ## 目录
 
@@ -242,7 +244,7 @@ internal/handler/        HTTP 请求响应适配
 internal/response/       统一响应结构、业务码及成功/失败公共方法
 internal/service/        应用用例编排、超时策略
 internal/domain/         账本实体、状态枚举与业务不变量
-internal/dao/            PostgreSQL 连接池、可逆迁移、动作与流水事务
+internal/dao/            GORM PostgreSQL 访问、可逆迁移、动作与流水事务
 internal/money/          人民币金额精确解析与格式化
 internal/biztime/        业务时区与日、周、月区间计算
 docs/product-scope.md    产品范围与非目标

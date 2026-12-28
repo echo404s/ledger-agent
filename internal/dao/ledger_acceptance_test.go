@@ -6,13 +6,15 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/echo404/ledger-agent/internal/biztime"
 	"github.com/echo404/ledger-agent/internal/domain"
@@ -35,47 +37,59 @@ func openAcceptanceDB(t *testing.T) (*Postgres, context.Context) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
 
-	adminConfig, err := pgxpool.ParseConfig(databaseURL)
+	admin, err := gorm.Open(postgres.Open(databaseURL), &gorm.Config{
+		Logger: gormlogger.Default.LogMode(gormlogger.Silent),
+	})
 	if err != nil {
-		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+		t.Fatalf("open GORM admin connection: %v", err)
 	}
-	adminConfig.MaxConns = 2
-	admin, err := pgxpool.NewWithConfig(ctx, adminConfig)
+	adminSQLDB, err := admin.DB()
 	if err != nil {
-		t.Fatalf("open PostgreSQL admin pool: %v", err)
+		t.Fatalf("get admin sql.DB: %v", err)
 	}
+	adminSQLDB.SetMaxOpenConns(2)
 	random := make([]byte, 8)
 	if _, err := rand.Read(random); err != nil {
 		t.Fatalf("generate test schema name: %v", err)
 	}
 	schemaName := "acceptance_" + hex.EncodeToString(random)
-	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schemaName}.Sanitize()); err != nil {
-		admin.Close()
+	if err := admin.WithContext(ctx).Exec("CREATE SCHEMA " + schemaName).Error; err != nil {
+		_ = adminSQLDB.Close()
 		t.Fatalf("create isolated test schema: %v", err)
 	}
 
-	config, err := pgxpool.ParseConfig(databaseURL)
+	parsedURL, err := url.Parse(databaseURL)
 	if err != nil {
-		admin.Close()
-		t.Fatalf("parse TEST_DATABASE_URL: %v", err)
+		_ = adminSQLDB.Close()
+		t.Fatalf("parse TEST_DATABASE_URL as URL: %v", err)
 	}
-	config.MaxConns = 24
-	config.ConnConfig.RuntimeParams["search_path"] = schemaName
-	pool, err := pgxpool.NewWithConfig(ctx, config)
+	query := parsedURL.Query()
+	query.Set("search_path", schemaName)
+	parsedURL.RawQuery = query.Encode()
+	testDB, err := gorm.Open(postgres.Open(parsedURL.String()), &gorm.Config{
+		Logger:         gormlogger.Default.LogMode(gormlogger.Silent),
+		TranslateError: true,
+	})
 	if err != nil {
-		admin.Close()
-		t.Fatalf("open PostgreSQL pool: %v", err)
+		_ = adminSQLDB.Close()
+		t.Fatalf("open isolated GORM connection: %v", err)
 	}
+	testSQLDB, err := testDB.DB()
+	if err != nil {
+		_ = adminSQLDB.Close()
+		t.Fatalf("get test sql.DB: %v", err)
+	}
+	testSQLDB.SetMaxOpenConns(24)
 	t.Cleanup(func() {
-		pool.Close()
+		_ = testSQLDB.Close()
 		cleanupCtx, cancelCleanup := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancelCleanup()
-		if _, err := admin.Exec(cleanupCtx, "DROP SCHEMA "+pgx.Identifier{schemaName}.Sanitize()+" CASCADE"); err != nil {
+		if err := admin.WithContext(cleanupCtx).Exec("DROP SCHEMA " + schemaName + " CASCADE").Error; err != nil {
 			t.Errorf("drop isolated test schema: %v", err)
 		}
-		admin.Close()
+		_ = adminSQLDB.Close()
 	})
-	database := &Postgres{pool: pool}
+	database := &Postgres{db: testDB, sqlDB: testSQLDB}
 	version, err := database.Migrate(ctx)
 	if err != nil {
 		t.Fatalf("migrate test database: %v", err)
@@ -98,28 +112,28 @@ func newLedgerService(t *testing.T, database *Postgres) *service.LedgerService {
 func seedLedgerFixture(t *testing.T, database *Postgres, ctx context.Context) ledgerFixture {
 	t.Helper()
 	var fixture ledgerFixture
-	if err := database.pool.QueryRow(ctx, `
+	if err := database.db.WithContext(ctx).Raw(`
 		INSERT INTO users (id, username, password_hash)
 		VALUES (gen_random_uuid(), 'acceptance-' || gen_random_uuid()::text, 'test-hash')
-		RETURNING id::text`).Scan(&fixture.userID); err != nil {
+		RETURNING id::text`).Scan(&fixture.userID).Error; err != nil {
 		t.Fatalf("insert user fixture: %v", err)
 	}
-	if err := database.pool.QueryRow(ctx, `
+	if err := database.db.WithContext(ctx).Raw(`
 		INSERT INTO payment_methods (id, user_id, code, name, aliases, is_default)
-		VALUES (gen_random_uuid(), $1::uuid, 'wechat', '微信', ARRAY['微信支付'], TRUE)
-		RETURNING id::text`, fixture.userID).Scan(&fixture.paymentMethodID); err != nil {
+		VALUES (gen_random_uuid(), CAST(? AS uuid), 'wechat', '微信', ARRAY['微信支付'], TRUE)
+		RETURNING id::text`, fixture.userID).Scan(&fixture.paymentMethodID).Error; err != nil {
 		t.Fatalf("insert payment method fixture: %v", err)
 	}
-	if err := database.pool.QueryRow(ctx, `
+	if err := database.db.WithContext(ctx).Raw(`
 		INSERT INTO categories (id, user_id, code, name, kind)
-		VALUES (gen_random_uuid(), $1::uuid, 'food', '餐饮', 'expense')
-		RETURNING id::text`, fixture.userID).Scan(&fixture.categoryID); err != nil {
+		VALUES (gen_random_uuid(), CAST(? AS uuid), 'food', '餐饮', 'expense')
+		RETURNING id::text`, fixture.userID).Scan(&fixture.categoryID).Error; err != nil {
 		t.Fatalf("insert category fixture: %v", err)
 	}
-	if err := database.pool.QueryRow(ctx, `
+	if err := database.db.WithContext(ctx).Raw(`
 		INSERT INTO conversations (id, user_id, title)
-		VALUES (gen_random_uuid(), $1::uuid, 'acceptance')
-		RETURNING id::text`, fixture.userID).Scan(&fixture.conversationID); err != nil {
+		VALUES (gen_random_uuid(), CAST(? AS uuid), 'acceptance')
+		RETURNING id::text`, fixture.userID).Scan(&fixture.conversationID).Error; err != nil {
 		t.Fatalf("insert conversation fixture: %v", err)
 	}
 	return fixture
@@ -148,7 +162,7 @@ func createManualExpense(t *testing.T, svc *service.LedgerService, ctx context.C
 func countEntriesForAction(t *testing.T, database *Postgres, ctx context.Context, actionID string) int {
 	t.Helper()
 	var count int
-	if err := database.pool.QueryRow(ctx, `SELECT count(*) FROM ledger_entries WHERE action_id = $1::uuid`, actionID).Scan(&count); err != nil {
+	if err := database.db.WithContext(ctx).Raw(`SELECT count(*) FROM ledger_entries WHERE action_id = CAST(? AS uuid)`, actionID).Row().Scan(&count); err != nil {
 		t.Fatalf("count ledger entries: %v", err)
 	}
 	return count
@@ -236,12 +250,12 @@ func TestConfirmRollbackLeavesNoPartialState(t *testing.T) {
 		t.Fatalf("marshal invalid draft: %v", err)
 	}
 	var actionID string
-	if err := database.pool.QueryRow(ctx, `
+	if err := database.db.WithContext(ctx).Raw(`
 		INSERT INTO pending_actions (id, user_id, conversation_id, kind, payload, status, expires_at, created_at, updated_at)
-		VALUES (gen_random_uuid(), $1::uuid, $2::uuid, 'create_entry', $3::jsonb, 'pending', $4, $5, $5)
+		VALUES (gen_random_uuid(), CAST(? AS uuid), CAST(? AS uuid), 'create_entry', CAST(? AS jsonb), 'pending', ?, ?, ?)
 		RETURNING id::text`,
-		fixture.userID, fixture.conversationID, string(payload), now.Add(time.Hour), now,
-	).Scan(&actionID); err != nil {
+		fixture.userID, fixture.conversationID, string(payload), now.Add(time.Hour), now, now,
+	).Row().Scan(&actionID); err != nil {
 		t.Fatalf("insert pending action fixture: %v", err)
 	}
 
@@ -250,7 +264,7 @@ func TestConfirmRollbackLeavesNoPartialState(t *testing.T) {
 	}
 	var status string
 	var decidedAt *time.Time
-	if err := database.pool.QueryRow(ctx, `SELECT status, decided_at FROM pending_actions WHERE id = $1::uuid`, actionID).Scan(&status, &decidedAt); err != nil {
+	if err := database.db.WithContext(ctx).Raw(`SELECT status, decided_at FROM pending_actions WHERE id = CAST(? AS uuid)`, actionID).Row().Scan(&status, &decidedAt); err != nil {
 		t.Fatalf("read action after failed confirm: %v", err)
 	}
 	if status != string(domain.ActionPending) || decidedAt != nil {
@@ -286,14 +300,14 @@ func TestActionStateMachine(t *testing.T) {
 	}
 
 	expiring := createManualExpense(t, svc, ctx, fixture, "12.00")
-	if _, err := database.pool.Exec(ctx, `UPDATE pending_actions SET expires_at = $2 WHERE id = $1::uuid`, expiring.ID, time.Now().UTC().Add(-time.Minute)); err != nil {
+	if err := database.db.WithContext(ctx).Exec(`UPDATE pending_actions SET expires_at = ? WHERE id = CAST(? AS uuid)`, time.Now().UTC().Add(-time.Minute), expiring.ID).Error; err != nil {
 		t.Fatalf("expire pending action fixture: %v", err)
 	}
 	if _, err := svc.ConfirmAction(ctx, fixture.userID, expiring.ID); !errors.Is(err, domain.ErrActionExpired) {
 		t.Fatalf("confirm expired action error = %v, want ErrActionExpired", err)
 	}
 	var status string
-	if err := database.pool.QueryRow(ctx, `SELECT status FROM pending_actions WHERE id = $1::uuid`, expiring.ID).Scan(&status); err != nil {
+	if err := database.db.WithContext(ctx).Raw(`SELECT status FROM pending_actions WHERE id = CAST(? AS uuid)`, expiring.ID).Row().Scan(&status); err != nil {
 		t.Fatalf("read expired action: %v", err)
 	}
 	if status != string(domain.ActionExpired) {
@@ -313,14 +327,14 @@ func TestPostedLedgerEntryCannotBeMutated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ConfirmAction: %v", err)
 	}
-	if _, err := database.pool.Exec(ctx, `UPDATE ledger_entries SET note = 'tampered' WHERE id = $1::uuid`, confirmation.Entry.ID); err == nil {
+	if err := database.db.WithContext(ctx).Exec(`UPDATE ledger_entries SET note = 'tampered' WHERE id = CAST(? AS uuid)`, confirmation.Entry.ID).Error; err == nil {
 		t.Fatal("UPDATE ledger entry succeeded, want append-only rejection")
 	}
-	if _, err := database.pool.Exec(ctx, `DELETE FROM ledger_entries WHERE id = $1::uuid`, confirmation.Entry.ID); err == nil {
+	if err := database.db.WithContext(ctx).Exec(`DELETE FROM ledger_entries WHERE id = CAST(? AS uuid)`, confirmation.Entry.ID).Error; err == nil {
 		t.Fatal("DELETE ledger entry succeeded, want append-only rejection")
 	}
 	var note string
-	if err := database.pool.QueryRow(ctx, `SELECT note FROM ledger_entries WHERE id = $1::uuid`, confirmation.Entry.ID).Scan(&note); err != nil {
+	if err := database.db.WithContext(ctx).Raw(`SELECT note FROM ledger_entries WHERE id = CAST(? AS uuid)`, confirmation.Entry.ID).Row().Scan(&note); err != nil {
 		t.Fatalf("read posted entry: %v", err)
 	}
 	if note != confirmation.Entry.Note {

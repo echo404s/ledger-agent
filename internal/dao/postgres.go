@@ -1,41 +1,52 @@
-// Package dao owns persistence details: connection pools, queries, and schema
-// migrations. Upper layers reach persistence only through this package.
+// Package dao owns persistence details: the GORM database handle, queries,
+// transactions, and schema migrations. Upper layers never access *gorm.DB.
 package dao
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"log/slog"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 
 	"github.com/echo404/ledger-agent/internal/config"
 )
 
 const retryInterval = 500 * time.Millisecond
 
-// Postgres is the persistence gateway for PostgreSQL. Its pool stays private
-// so handlers and services cannot issue arbitrary SQL through it.
+// Postgres is the GORM persistence gateway. Both the ORM handle and its
+// underlying sql.DB stay private so upper layers cannot bypass DAO methods.
 type Postgres struct {
-	pool *pgxpool.Pool
+	db    *gorm.DB
+	sqlDB *sql.DB
 }
 
-// OpenPostgres creates a connection pool and waits until PostgreSQL accepts
-// connections or the configured startup timeout expires.
+// OpenPostgres opens a GORM PostgreSQL connection pool and waits until the
+// database accepts connections or the configured startup timeout expires.
 func OpenPostgres(ctx context.Context, cfg config.Database, logger *slog.Logger) (*Postgres, error) {
-	poolConfig, err := pgxpool.ParseConfig(cfg.ConnectionString())
+	db, err := gorm.Open(postgres.Open(cfg.ConnectionString()), &gorm.Config{
+		Logger:         gormlogger.Default.LogMode(gormlogger.Warn),
+		TranslateError: true,
+	})
 	if err != nil {
-		return nil, fmt.Errorf("parse database config: %w", err)
+		return nil, fmt.Errorf("open GORM PostgreSQL connection: %w", err)
 	}
-	poolConfig.MaxConns = cfg.MaxConns
-	poolConfig.MinConns = 0
-	poolConfig.ConnConfig.ConnectTimeout = cfg.ConnectTimeout
-
-	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
+	sqlDB, err := db.DB()
 	if err != nil {
-		return nil, fmt.Errorf("create database pool: %w", err)
+		return nil, fmt.Errorf("get underlying sql.DB: %w", err)
 	}
+	sqlDB.SetMaxOpenConns(int(cfg.MaxConns))
+	maxIdle := int(cfg.MaxConns) / 2
+	if maxIdle < 1 {
+		maxIdle = 1
+	}
+	sqlDB.SetMaxIdleConns(maxIdle)
+	sqlDB.SetConnMaxIdleTime(5 * time.Minute)
+	sqlDB.SetConnMaxLifetime(30 * time.Minute)
 
 	deadline := time.NewTimer(cfg.ConnectTimeout)
 	defer deadline.Stop()
@@ -45,19 +56,19 @@ func OpenPostgres(ctx context.Context, cfg config.Database, logger *slog.Logger)
 	var lastErr error
 	for attempt := 1; ; attempt++ {
 		pingCtx, cancel := context.WithTimeout(ctx, cfg.HealthTimeout)
-		lastErr = pool.Ping(pingCtx)
+		lastErr = sqlDB.PingContext(pingCtx)
 		cancel()
 		if lastErr == nil {
-			logger.Info("database connection established", "attempt", attempt, "max_conns", cfg.MaxConns)
-			return &Postgres{pool: pool}, nil
+			logger.Info("database connection established", "attempt", attempt, "max_conns", cfg.MaxConns, "driver", "gorm-postgres")
+			return &Postgres{db: db, sqlDB: sqlDB}, nil
 		}
 
 		select {
 		case <-ctx.Done():
-			pool.Close()
+			_ = sqlDB.Close()
 			return nil, fmt.Errorf("connect to database: %w", ctx.Err())
 		case <-deadline.C:
-			pool.Close()
+			_ = sqlDB.Close()
 			return nil, fmt.Errorf("database not ready within %s: %w", cfg.ConnectTimeout, lastErr)
 		case <-ticker.C:
 		}
@@ -67,12 +78,12 @@ func OpenPostgres(ctx context.Context, cfg config.Database, logger *slog.Logger)
 // Ping verifies that a database connection can be acquired and queried. The
 // caller controls cancellation and the per-probe timeout.
 func (p *Postgres) Ping(ctx context.Context) error {
-	return p.pool.Ping(ctx)
+	return p.sqlDB.PingContext(ctx)
 }
 
 // Close releases all pooled connections.
 func (p *Postgres) Close() {
-	if p != nil && p.pool != nil {
-		p.pool.Close()
+	if p != nil && p.sqlDB != nil {
+		_ = p.sqlDB.Close()
 	}
 }
