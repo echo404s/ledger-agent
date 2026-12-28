@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"gorm.io/gorm"
 )
 
 const advisoryLockID int64 = 0x4c45444741 // serializes concurrent migrators
@@ -115,7 +115,7 @@ func loadMigrations() ([]Migration, error) {
 }
 
 // Migrate applies all pending migrations in order. Each migration is committed
-// in its own transaction and a PostgreSQL advisory lock serializes replicas.
+// in its own GORM transaction and a PostgreSQL advisory lock serializes replicas.
 func (p *Postgres) Migrate(ctx context.Context) (int64, error) {
 	migrations, err := loadMigrations()
 	if err != nil {
@@ -124,11 +124,11 @@ func (p *Postgres) Migrate(ctx context.Context) (int64, error) {
 	embedded := indexMigrations(migrations)
 
 	var current int64
-	err = p.withMigrationLock(ctx, func(conn *pgxpool.Conn) error {
-		if err := ensureMigrationTable(ctx, conn); err != nil {
+	err = p.withMigrationLock(ctx, func(conn *gorm.DB) error {
+		if err := ensureMigrationTable(conn); err != nil {
 			return err
 		}
-		applied, err := readApplied(ctx, conn)
+		applied, err := readApplied(conn)
 		if err != nil {
 			return err
 		}
@@ -141,7 +141,7 @@ func (p *Postgres) Migrate(ctx context.Context) (int64, error) {
 				current = migration.Version
 				continue
 			}
-			if err := applyMigration(ctx, conn, migration); err != nil {
+			if err := applyMigration(conn, migration); err != nil {
 				return err
 			}
 			current = migration.Version
@@ -164,11 +164,11 @@ func (p *Postgres) Rollback(ctx context.Context, steps int) (int64, error) {
 	embedded := indexMigrations(migrations)
 
 	var current int64
-	err = p.withMigrationLock(ctx, func(conn *pgxpool.Conn) error {
-		if err := ensureMigrationTable(ctx, conn); err != nil {
+	err = p.withMigrationLock(ctx, func(conn *gorm.DB) error {
+		if err := ensureMigrationTable(conn); err != nil {
 			return err
 		}
-		applied, err := readApplied(ctx, conn)
+		applied, err := readApplied(conn)
 		if err != nil {
 			return err
 		}
@@ -188,11 +188,11 @@ func (p *Postgres) Rollback(ctx context.Context, steps int) (int64, error) {
 			steps = len(versions)
 		}
 		for _, version := range versions[:steps] {
-			if err := rollbackMigration(ctx, conn, embedded[version]); err != nil {
+			if err := rollbackMigration(conn, embedded[version]); err != nil {
 				return err
 			}
 		}
-		return conn.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&current)
+		return conn.Raw(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Row().Scan(&current)
 	})
 	return current, err
 }
@@ -205,32 +205,28 @@ func indexMigrations(migrations []Migration) map[int64]Migration {
 	return embedded
 }
 
-func (p *Postgres) withMigrationLock(ctx context.Context, fn func(*pgxpool.Conn) error) error {
-	conn, err := p.pool.Acquire(ctx)
-	if err != nil {
-		return fmt.Errorf("acquire migration connection: %w", err)
-	}
-	defer conn.Release()
-
-	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, advisoryLockID); err != nil {
-		return fmt.Errorf("acquire migration lock: %w", err)
-	}
-	defer func() {
-		unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, advisoryLockID)
-	}()
-	return fn(conn)
+func (p *Postgres) withMigrationLock(ctx context.Context, fn func(*gorm.DB) error) error {
+	return p.db.WithContext(ctx).Connection(func(conn *gorm.DB) error {
+		if err := conn.Exec(`SELECT pg_advisory_lock(?)`, advisoryLockID).Error; err != nil {
+			return fmt.Errorf("acquire migration lock: %w", err)
+		}
+		defer func() {
+			unlockCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_ = conn.WithContext(unlockCtx).Exec(`SELECT pg_advisory_unlock(?)`, advisoryLockID).Error
+		}()
+		return fn(conn)
+	})
 }
 
-func ensureMigrationTable(ctx context.Context, conn *pgxpool.Conn) error {
-	_, err := conn.Exec(ctx, `
+func ensureMigrationTable(conn *gorm.DB) error {
+	err := conn.Exec(`
 		CREATE TABLE IF NOT EXISTS schema_migrations (
 			version BIGINT PRIMARY KEY,
 			name TEXT NOT NULL,
 			checksum TEXT NOT NULL,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
-		)`)
+		)`).Error
 	if err != nil {
 		return fmt.Errorf("create schema_migrations: %w", err)
 	}
@@ -243,76 +239,53 @@ func verifyApplied(applied map[int64]appliedMigration, embedded map[int64]Migrat
 		if !ok {
 			return fmt.Errorf("database schema version %d is newer than this binary supports", version)
 		}
-		if existing.checksum != migration.Checksum {
+		if existing.Checksum != migration.Checksum {
 			return fmt.Errorf("migration %s was modified after it was applied", migration.UpFilename)
 		}
 	}
 	return nil
 }
 
-func applyMigration(ctx context.Context, conn *pgxpool.Conn, migration Migration) error {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin migration %s: %w", migration.UpFilename, err)
-	}
-	if _, err := tx.Exec(ctx, migration.UpSQL); err != nil {
-		_ = tx.Rollback(ctx)
-		return fmt.Errorf("apply migration %s: %w", migration.UpFilename, err)
-	}
-	if _, err := tx.Exec(ctx,
-		`INSERT INTO schema_migrations (version, name, checksum) VALUES ($1, $2, $3)`,
-		migration.Version, migration.Name, migration.Checksum,
-	); err != nil {
-		_ = tx.Rollback(ctx)
-		return fmt.Errorf("record migration %s: %w", migration.UpFilename, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit migration %s: %w", migration.UpFilename, err)
-	}
-	return nil
+func applyMigration(conn *gorm.DB, migration Migration) error {
+	return conn.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(migration.UpSQL).Error; err != nil {
+			return fmt.Errorf("apply migration %s: %w", migration.UpFilename, err)
+		}
+		if err := tx.Exec(
+			`INSERT INTO schema_migrations (version, name, checksum) VALUES (?, ?, ?)`,
+			migration.Version, migration.Name, migration.Checksum,
+		).Error; err != nil {
+			return fmt.Errorf("record migration %s: %w", migration.UpFilename, err)
+		}
+		return nil
+	})
 }
 
-func rollbackMigration(ctx context.Context, conn *pgxpool.Conn, migration Migration) error {
-	tx, err := conn.Begin(ctx)
-	if err != nil {
-		return fmt.Errorf("begin rollback %s: %w", migration.DownFilename, err)
-	}
-	if _, err := tx.Exec(ctx, migration.DownSQL); err != nil {
-		_ = tx.Rollback(ctx)
-		return fmt.Errorf("apply rollback %s: %w", migration.DownFilename, err)
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, migration.Version); err != nil {
-		_ = tx.Rollback(ctx)
-		return fmt.Errorf("remove migration record %d: %w", migration.Version, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit rollback %s: %w", migration.DownFilename, err)
-	}
-	return nil
+func rollbackMigration(conn *gorm.DB, migration Migration) error {
+	return conn.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec(migration.DownSQL).Error; err != nil {
+			return fmt.Errorf("apply rollback %s: %w", migration.DownFilename, err)
+		}
+		if err := tx.Exec(`DELETE FROM schema_migrations WHERE version = ?`, migration.Version).Error; err != nil {
+			return fmt.Errorf("remove migration record %d: %w", migration.Version, err)
+		}
+		return nil
+	})
 }
 
 type appliedMigration struct {
-	checksum string
+	Version  int64  `gorm:"column:version"`
+	Checksum string `gorm:"column:checksum"`
 }
 
-func readApplied(ctx context.Context, conn *pgxpool.Conn) (map[int64]appliedMigration, error) {
-	rows, err := conn.Query(ctx, `SELECT version, checksum FROM schema_migrations`)
-	if err != nil {
+func readApplied(conn *gorm.DB) (map[int64]appliedMigration, error) {
+	var rows []appliedMigration
+	if err := conn.Raw(`SELECT version, checksum FROM schema_migrations`).Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("read schema_migrations: %w", err)
 	}
-	defer rows.Close()
-
-	applied := make(map[int64]appliedMigration)
-	for rows.Next() {
-		var version int64
-		var checksum string
-		if err := rows.Scan(&version, &checksum); err != nil {
-			return nil, fmt.Errorf("scan schema migration: %w", err)
-		}
-		applied[version] = appliedMigration{checksum: checksum}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate schema migrations: %w", err)
+	applied := make(map[int64]appliedMigration, len(rows))
+	for _, row := range rows {
+		applied[row.Version] = row
 	}
 	return applied, nil
 }
@@ -320,7 +293,7 @@ func readApplied(ctx context.Context, conn *pgxpool.Conn) (map[int64]appliedMigr
 // CurrentSchemaVersion returns the highest applied migration version.
 func (p *Postgres) CurrentSchemaVersion(ctx context.Context) (int64, error) {
 	var version int64
-	if err := p.pool.QueryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&version); err != nil {
+	if err := p.db.WithContext(ctx).Raw(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Row().Scan(&version); err != nil {
 		return 0, fmt.Errorf("read current schema version: %w", err)
 	}
 	return version, nil
