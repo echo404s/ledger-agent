@@ -192,7 +192,14 @@ func (p *Postgres) Rollback(ctx context.Context, steps int) (int64, error) {
 				return err
 			}
 		}
-		return conn.Raw(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Row().Scan(&current)
+		var result schemaVersionResult
+		if err := conn.Model(&appliedMigration{}).
+			Select(`COALESCE(MAX(version), 0) AS version`).
+			Scan(&result).Error; err != nil {
+			return err
+		}
+		current = result.Version
+		return nil
 	})
 	return current, err
 }
@@ -251,10 +258,12 @@ func applyMigration(conn *gorm.DB, migration Migration) error {
 		if err := tx.Exec(migration.UpSQL).Error; err != nil {
 			return fmt.Errorf("apply migration %s: %w", migration.UpFilename, err)
 		}
-		if err := tx.Exec(
-			`INSERT INTO schema_migrations (version, name, checksum) VALUES (?, ?, ?)`,
-			migration.Version, migration.Name, migration.Checksum,
-		).Error; err != nil {
+		record := appliedMigration{
+			Version:  migration.Version,
+			Name:     migration.Name,
+			Checksum: migration.Checksum,
+		}
+		if err := tx.Create(&record).Error; err != nil {
 			return fmt.Errorf("record migration %s: %w", migration.UpFilename, err)
 		}
 		return nil
@@ -266,7 +275,7 @@ func rollbackMigration(conn *gorm.DB, migration Migration) error {
 		if err := tx.Exec(migration.DownSQL).Error; err != nil {
 			return fmt.Errorf("apply rollback %s: %w", migration.DownFilename, err)
 		}
-		if err := tx.Exec(`DELETE FROM schema_migrations WHERE version = ?`, migration.Version).Error; err != nil {
+		if err := tx.Where(`version = ?`, migration.Version).Delete(&appliedMigration{}).Error; err != nil {
 			return fmt.Errorf("remove migration record %d: %w", migration.Version, err)
 		}
 		return nil
@@ -274,13 +283,21 @@ func rollbackMigration(conn *gorm.DB, migration Migration) error {
 }
 
 type appliedMigration struct {
-	Version  int64  `gorm:"column:version"`
-	Checksum string `gorm:"column:checksum"`
+	Version   int64     `gorm:"column:version;primaryKey"`
+	Name      string    `gorm:"column:name"`
+	Checksum  string    `gorm:"column:checksum"`
+	AppliedAt time.Time `gorm:"column:applied_at;autoCreateTime:false;default:now()"`
+}
+
+func (appliedMigration) TableName() string { return "schema_migrations" }
+
+type schemaVersionResult struct {
+	Version int64 `gorm:"column:version"`
 }
 
 func readApplied(conn *gorm.DB) (map[int64]appliedMigration, error) {
 	var rows []appliedMigration
-	if err := conn.Raw(`SELECT version, checksum FROM schema_migrations`).Scan(&rows).Error; err != nil {
+	if err := conn.Select("version", "name", "checksum").Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("read schema_migrations: %w", err)
 	}
 	applied := make(map[int64]appliedMigration, len(rows))
@@ -292,9 +309,11 @@ func readApplied(conn *gorm.DB) (map[int64]appliedMigration, error) {
 
 // CurrentSchemaVersion returns the highest applied migration version.
 func (p *Postgres) CurrentSchemaVersion(ctx context.Context) (int64, error) {
-	var version int64
-	if err := p.db.WithContext(ctx).Raw(`SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Row().Scan(&version); err != nil {
+	var result schemaVersionResult
+	if err := p.db.WithContext(ctx).Model(&appliedMigration{}).
+		Select(`COALESCE(MAX(version), 0) AS version`).
+		Scan(&result).Error; err != nil {
 		return 0, fmt.Errorf("read current schema version: %w", err)
 	}
-	return version, nil
+	return result.Version, nil
 }

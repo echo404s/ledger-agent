@@ -228,7 +228,7 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 
 `cmd/server/main.go` 是组合根：创建 `dao.Postgres`，注入 `service.HealthService` 与 `service.LedgerService`，再注入对应 Handler 与 `router.New`。上层只依赖下层能力，DAO 不反向依赖 service 或 handler。迁移 SQL 位于 `internal/dao/sql`。
 
-数据访问统一使用 GORM：`dao.Postgres` 私有持有 `*gorm.DB`，通过 `gorm.io/driver/postgres` 连接 PostgreSQL；连接池容量通过底层 `sql.DB` 设置。迁移使用 GORM 的 `Connection`、`Transaction`、`Exec`、`Raw`，账本写入使用 GORM 显式事务、行锁查询和参数绑定，所有 DAO 与验收测试均不直接依赖 `pgx` API。`go.mod` 中的 `pgx` 仅作为 GORM PostgreSQL 驱动的间接依赖存在。
+数据访问统一使用 GORM：`dao.Postgres` 私有持有 `*gorm.DB`，通过 `gorm.io/driver/postgres` 连接 PostgreSQL；连接池容量通过底层 `sql.DB` 设置。草稿创建使用 `Create`，状态流转使用 `Model`、`Where`、`Updates`，流水写入使用 `Create`，行锁使用 `Clauses(clause.Locking{Strength: "UPDATE"})`，查询使用 `Select`、`Where`、`Order`、`Take`、`Count`。项目代码和测试中不使用 `.Raw`；仅迁移 DDL、迁移文件中的结构变更、PostgreSQL advisory lock 和测试 schema 管理保留必要的 `.Exec`。所有 DAO 与验收测试均不直接依赖 `pgx` API，`go.mod` 中的 `pgx` 仅作为 GORM PostgreSQL 驱动的间接依赖存在。
 
 ## 目录
 
