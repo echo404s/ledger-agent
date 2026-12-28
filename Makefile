@@ -1,7 +1,8 @@
 .DEFAULT_GOAL := help
 CONFIG ?= configs/dev/config.yaml
+TEST_DATABASE_URL ?= postgres://ledger:ledger_local_password@127.0.0.1:5432/ledger?sslmode=disable
 
-.PHONY: help up down restart logs ps health vet fmt-check build test-domain migrate-up migrate-down run clean
+.PHONY: help up down restart logs ps health vet fmt-check build test-domain test-ledger migrate-up migrate-down run clean
 
 help: ## Show available targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z_-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -33,6 +34,9 @@ fmt-check: ## Fail when Go files are not formatted
 
 test-domain: ## Run the requested amount and timezone unit tests
 	go test -race ./internal/money ./internal/biztime
+
+test-ledger: ## Run PostgreSQL ledger acceptance tests using TEST_DATABASE_URL
+	TEST_DATABASE_URL='$(TEST_DATABASE_URL)' go test -race ./internal/dao -run 'Test(ConcurrentConfirmCreatesSingleEntry|ConfirmRollbackLeavesNoPartialState|ActionStateMachine|PostedLedgerEntryCannotBeMutated)' -v
 
 build: ## Build server and migration binaries into bin/
 	go build -trimpath -o bin/ledger-agent ./cmd/server

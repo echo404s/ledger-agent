@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：工程基础和账本领域基础两个阶段已经完成。仓库包含 YAML 配置、HTTP 健康检查、PostgreSQL、可回滚迁移、核心账本表及约束、精确金额与时区工具、Docker Compose、Makefile 与 CI；记账业务接口将在后续阶段实现。
+> 当前进度：工程基础、账本领域基础和账本写入主线已经完成。仓库包含 YAML 配置、HTTP 健康检查、PostgreSQL、可回滚迁移、核心账本表及约束、精确金额与时区工具、手动新增草稿、待确认动作状态机、原子确认与幂等、不可变流水，以及 Docker Compose、Makefile 与 CI。
 
 ## 一条命令启动
 
@@ -116,6 +116,8 @@ shutdown_timeout: 10s
 - `ledger_entries`：金额使用带符号整数分，支出必须为负、收入必须为正；通过复合外键确保流水、分类、支付方式、冲正原记录及待确认动作属于同一用户；同一动作的 entry_no 唯一；每条原记录最多被冲正一次；备注有长度上限。
 - `conversations`、`messages`、`pending_actions`：保存会话、消息与待确认动作；同一会话通过部分唯一索引限制最多一个 pending 动作。
 
+`000002_enforce_ledger_immutability.up.sql` 在 `ledger_entries` 上增加数据库触发器，拒绝对已入账流水执行 `UPDATE`、`DELETE` 或 `TRUNCATE`。更正必须新增冲正流水，不能覆盖原记录；对应 down 迁移移除两个触发器和触发器函数。
+
 每个迁移必须同时提供 `.up.sql` 和 `.down.sql`；缺少任一文件时应用拒绝启动。迁移校验和只基于 up SQL，已应用的 up 迁移不可修改。
 
 ### 升级与回滚迁移
@@ -149,10 +151,45 @@ make test-domain
 go test -race ./internal/money ./internal/biztime
 ```
 
+账本写入的 PostgreSQL 验收测试在 `internal/dao/ledger_acceptance_test.go`，覆盖并发确认只产生一笔、确认插入失败回滚无半成品、取消/过期状态机与流水不可修改。先确保 Compose 的 PostgreSQL 正在运行，再执行：
+
+```bash
+make test-ledger
+# 等价于连接 configs/dev/config.yaml 对应的本地数据库运行 ./internal/dao 验收测试
+```
+
 ## 端点
 
 - `GET /livez`：进程存活检查，不访问数据库。
 - `GET /healthz`：就绪健康检查，执行带超时的数据库 `Ping`。数据库不可用时返回 HTTP 503，不向客户端暴露内部错误。
+
+### 手动记账与确认
+
+当前阶段提供三个业务 API，均使用 JSON，并遵循 [API 业务码与统一响应约定](docs/api-conventions.md)：HTTP 状态码统一为 200，成功为 `code = 0`，失败根据业务码判断；`data` 承载成功数据。`user_id`、`conversation_id`、`category_id`、`payment_method_id` 必须是数据库中已存在的 UUID。
+
+- `POST /api/v1/actions/manual`：手动新增收入或支出草稿，成功响应 `data` 为状态 `pending` 的动作，不写流水。
+
+  ```json
+  {
+    "user_id": "用户 UUID",
+    "conversation_id": "会话 UUID",
+    "entry_type": "expense",
+    "amount": "28.50",
+    "category_id": "餐饮分类 UUID",
+    "payment_method_id": "微信支付方式 UUID",
+    "occurred_at": "2026-12-28T12:00:00+08:00",
+    "note": "午饭牛肉面"
+  }
+  ```
+
+  `occurred_at` 可省略，省略时使用当前时间；`note` 最长 500 个字符。金额经过 `money.ParseAmount` 解析为整数分，支出最终写为负数、收入写为正数。
+
+- `POST /api/v1/actions/:id/confirm`：请求体为 `{"user_id":"用户 UUID"}`。对 `pending` 且未过期的动作，在同一数据库事务内加行锁、条件更新为 `confirmed` 并插入唯一流水。重复确认或并发确认返回同一 `entry.id`，不会重复入账。
+- `POST /api/v1/actions/:id/cancel`：请求体同上。只允许取消 `pending` 动作，重复取消幂等；已确认、已过期、已替代动作返回业务错误码 `20004`。
+
+状态机只允许 `pending → confirmed`、`pending → cancelled`、`pending → expired`；`confirmed`、`cancelled`、`expired`、`superseded` 是终态。确认时若发现过期，会先把动作原子标记为 `expired` 再返回业务错误码 `20002`。插入流水若因外键等原因失败，状态更新随事务一起回滚，动作仍为 `pending`，不会出现“已确认但没有流水”的半成品。
+
+即使请求体不是合法 JSON、字段类型错误或 `ShouldBindJSON` 失败，HTTP 状态码仍为 200，响应体为 `{"code":10001,"message":"请求参数格式错误"}`。Handler 直接调用 `c.ShouldBindJSON`，失败时显式调用 `response.Fail`，不额外封装 Gin 的绑定方法。
 
 ## 本地开发
 
@@ -171,7 +208,7 @@ make build
 
 `.github/workflows/ci.yml` 包含两个任务：
 
-- `go-quality`：检查 gofmt、运行 go vet、运行金额与时区单元测试，并构建服务与迁移二进制。
+- `go-quality`：启动临时 PostgreSQL 18，检查 gofmt、运行 go vet、运行金额、时区及账本写入验收测试，并构建服务与迁移二进制。
 - `compose-smoke`：在全新 GitHub runner 上执行一条命令启动，等待 Compose 健康状态，请求 `/healthz`，随后收集日志并清理。
 
 ## 分层设计
@@ -185,7 +222,7 @@ HTTP 请求 → router → handler → service → dao → PostgreSQL
 | 层 | 位置 | 职责 | 不应包含 |
 | --- | --- | --- | --- |
 | Router | `internal/router` | 中间件、URL 与 HTTP 方法、路由到 handler 的绑定 | 业务逻辑、响应结构、数据库访问 |
-| Handler | `internal/handler` | 解析请求、调用 service、映射 HTTP 状态码与响应 JSON | SQL、连接池、直接编排领域规则 |
+| Handler | `internal/handler` | 调用公共绑定方法、调用 service、把领域错误映射为业务码 | SQL、连接池、直接编排领域规则 |
 | Service | `internal/service` | 应用用例编排、业务规则、超时与策略；通过自己声明的窄接口依赖持久化能力 | Gin 类型、HTTP 状态码、具体数据库驱动 |
 | DAO | `internal/dao` | 连接池、查询、事务、数据库迁移和持久化实现 | HTTP 请求响应、业务用例编排 |
 
@@ -202,8 +239,10 @@ configs/prod/            生产环境模板与本地私有配置位置
 internal/config/         YAML 加载、严格校验与连接串构造
 internal/router/         中间件、路由表与 handler 绑定
 internal/handler/        HTTP 请求响应适配
+internal/response/       统一响应结构、业务码及成功/失败公共方法
 internal/service/        应用用例编排、超时策略
-internal/dao/            PostgreSQL 连接池、可逆迁移、后续查询与事务
+internal/domain/         账本实体、状态枚举与业务不变量
+internal/dao/            PostgreSQL 连接池、可逆迁移、动作与流水事务
 internal/money/          人民币金额精确解析与格式化
 internal/biztime/        业务时区与日、周、月区间计算
 docs/product-scope.md    产品范围与非目标
