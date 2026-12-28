@@ -103,11 +103,40 @@ func (p *Postgres) CreatePendingAction(
 	if err != nil {
 		return domain.PendingAction{}, fmt.Errorf("encode pending action payload: %w", err)
 	}
+	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCreateEntry, payload, now, expiresAt)
+}
+
+// CreateCorrectionAction stores a reversal or correction draft without
+// changing the ledger. A nil replacement means deletion through reversal.
+func (p *Postgres) CreateCorrectionAction(
+	ctx context.Context,
+	userID string,
+	conversationID string,
+	payload domain.CorrectionDraft,
+	now time.Time,
+	expiresAt time.Time,
+) (domain.PendingAction, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return domain.PendingAction{}, fmt.Errorf("encode correction action payload: %w", err)
+	}
+	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCorrectEntry, encoded, now, expiresAt)
+}
+
+func (p *Postgres) createPendingAction(
+	ctx context.Context,
+	userID string,
+	conversationID string,
+	kind string,
+	payload []byte,
+	now time.Time,
+	expiresAt time.Time,
+) (domain.PendingAction, error) {
 	row := pendingActionRow{
 		ID:             uuid.NewString(),
 		UserID:         userID,
 		ConversationID: conversationID,
-		Kind:           "create_entry",
+		Kind:           kind,
 		Payload:        payload,
 		Status:         string(domain.ActionPending),
 		ExpiresAt:      expiresAt,
@@ -155,11 +184,14 @@ func (p *Postgres) ConfirmAction(
 
 		switch action.Status {
 		case domain.ActionConfirmed:
-			entryRow, err := getEntryByActionID(tx, userID, action.ID)
+			entries, err := getEntriesByActionID(tx, userID, action.ID)
 			if err != nil {
 				return err
 			}
-			confirmation = domain.Confirmation{Action: action, Entry: entryRow.domain()}
+			confirmation, err = confirmationFromEntries(action, entries)
+			if err != nil {
+				return err
+			}
 			return nil
 		case domain.ActionPending:
 			// Continue below while holding the row lock inside this transaction.
@@ -175,54 +207,17 @@ func (p *Postgres) ConfirmAction(
 			return nil
 		}
 
-		var draft domain.EntryDraft
-		if err := json.Unmarshal(action.Payload, &draft); err != nil {
-			return fmt.Errorf("decode entry draft: %w", err)
+		switch action.Kind {
+		case domain.ActionKindCreateEntry:
+			confirmation, err = confirmCreateEntry(tx, action, now)
+		case domain.ActionKindCorrectEntry:
+			confirmation, err = confirmCorrectionEntry(tx, action, now)
+		default:
+			err = fmt.Errorf("unsupported pending action kind %q", action.Kind)
 		}
-		if err := draft.Validate(); err != nil {
-			return err
-		}
-		signedAmount, err := draft.SignedAmount()
 		if err != nil {
 			return err
 		}
-
-		update := tx.Model(&pendingActionRow{}).
-			Where("id = ? AND user_id = ? AND status = ?", actionID, userID, domain.ActionPending).
-			Updates(map[string]any{
-				"status":     domain.ActionConfirmed,
-				"decided_at": now,
-				"updated_at": now,
-			})
-		if update.Error != nil {
-			return fmt.Errorf("mark action confirmed: %w", update.Error)
-		}
-		if update.RowsAffected != 1 {
-			return fmt.Errorf("%w: concurrent state change", domain.ErrActionNotConfirmable)
-		}
-
-		entryRow := ledgerEntryRow{
-			ID:              uuid.NewString(),
-			UserID:          action.UserID,
-			ActionID:        action.ID,
-			EntryNo:         1,
-			EntryType:       string(draft.EntryType),
-			AmountMinor:     signedAmount,
-			Currency:        draft.Currency,
-			CategoryID:      draft.CategoryID,
-			PaymentMethodID: draft.PaymentMethodID,
-			OccurredAt:      draft.OccurredAt.UTC(),
-			Note:            draft.Note,
-			CreatedAt:       now,
-		}
-		if err := tx.Create(&entryRow).Error; err != nil {
-			return fmt.Errorf("insert ledger entry through GORM: %w", err)
-		}
-
-		action.Status = domain.ActionConfirmed
-		action.DecidedAt = &now
-		action.UpdatedAt = now
-		confirmation = domain.Confirmation{Action: action, Entry: entryRow.domain()}
 		return nil
 	})
 	if err != nil {
@@ -328,18 +323,199 @@ func expireAction(tx *gorm.DB, actionID, userID string, now time.Time) error {
 	return nil
 }
 
-func getEntryByActionID(tx *gorm.DB, userID, actionID string) (ledgerEntryRow, error) {
+func confirmCreateEntry(tx *gorm.DB, action domain.PendingAction, now time.Time) (domain.Confirmation, error) {
+	var draft domain.EntryDraft
+	if err := json.Unmarshal(action.Payload, &draft); err != nil {
+		return domain.Confirmation{}, fmt.Errorf("decode entry draft: %w", err)
+	}
+	if err := draft.Validate(); err != nil {
+		return domain.Confirmation{}, err
+	}
+	signedAmount, err := draft.SignedAmount()
+	if err != nil {
+		return domain.Confirmation{}, err
+	}
+	if err := markActionConfirmed(tx, &action, now); err != nil {
+		return domain.Confirmation{}, err
+	}
+	entryRow := ledgerEntryRow{
+		ID:              uuid.NewString(),
+		UserID:          action.UserID,
+		ActionID:        action.ID,
+		EntryNo:         1,
+		EntryType:       string(draft.EntryType),
+		AmountMinor:     signedAmount,
+		Currency:        draft.Currency,
+		CategoryID:      draft.CategoryID,
+		PaymentMethodID: draft.PaymentMethodID,
+		OccurredAt:      draft.OccurredAt.UTC(),
+		Note:            draft.Note,
+		CreatedAt:       now,
+	}
+	if err := tx.Create(&entryRow).Error; err != nil {
+		return domain.Confirmation{}, fmt.Errorf("insert ledger entry through GORM: %w", err)
+	}
+	return domain.Confirmation{Action: action, Entry: entryRow.domain()}, nil
+}
+
+func confirmCorrectionEntry(tx *gorm.DB, action domain.PendingAction, now time.Time) (domain.Confirmation, error) {
+	var payload domain.CorrectionDraft
+	if err := json.Unmarshal(action.Payload, &payload); err != nil {
+		return domain.Confirmation{}, fmt.Errorf("decode correction draft: %w", err)
+	}
+	if err := payload.Validate(); err != nil {
+		return domain.Confirmation{}, err
+	}
+
+	original, err := getEntryForUpdate(tx, action.UserID, payload.OriginalEntryID)
+	if err != nil {
+		return domain.Confirmation{}, err
+	}
+	if original.EntryType == string(domain.EntryReversal) {
+		return domain.Confirmation{}, fmt.Errorf("%w: reversal entries cannot be reversed", domain.ErrEntryNotCorrectable)
+	}
+	var reversedCount int64
+	if err := tx.Model(&ledgerEntryRow{}).
+		Where("reverses_entry_id = ?", original.ID).
+		Count(&reversedCount).Error; err != nil {
+		return domain.Confirmation{}, fmt.Errorf("check existing reversal through GORM: %w", err)
+	}
+	if reversedCount > 0 {
+		return domain.Confirmation{}, domain.ErrEntryAlreadyReversed
+	}
+
+	var replacementSigned int64
+	if payload.Replacement != nil {
+		if err := payload.Replacement.Validate(); err != nil {
+			return domain.Confirmation{}, err
+		}
+		replacementSigned, err = payload.Replacement.SignedAmount()
+		if err != nil {
+			return domain.Confirmation{}, err
+		}
+	}
+
+	if err := markActionConfirmed(tx, &action, now); err != nil {
+		return domain.Confirmation{}, err
+	}
+
+	// Reversal keeps the original category, payment method and occurred_at so
+	// it offsets the original period. The replacement carries the new values.
+	reversalRow := ledgerEntryRow{
+		ID:              uuid.NewString(),
+		UserID:          original.UserID,
+		ActionID:        action.ID,
+		EntryNo:         1,
+		EntryType:       string(domain.EntryReversal),
+		AmountMinor:     -original.AmountMinor,
+		Currency:        original.Currency,
+		CategoryID:      original.CategoryID,
+		PaymentMethodID: original.PaymentMethodID,
+		OccurredAt:      original.OccurredAt.UTC(),
+		Note:            original.Note,
+		ReversesEntryID: &original.ID,
+		CreatedAt:       now,
+	}
+	if err := tx.Create(&reversalRow).Error; err != nil {
+		return domain.Confirmation{}, fmt.Errorf("insert reversal entry through GORM: %w", err)
+	}
+	reversal := reversalRow.domain()
+	confirmation := domain.Confirmation{Action: action, Reversal: &reversal}
+
+	if payload.Replacement != nil {
+		replacementRow := ledgerEntryRow{
+			ID:              uuid.NewString(),
+			UserID:          action.UserID,
+			ActionID:        action.ID,
+			EntryNo:         2,
+			EntryType:       string(payload.Replacement.EntryType),
+			AmountMinor:     replacementSigned,
+			Currency:        payload.Replacement.Currency,
+			CategoryID:      payload.Replacement.CategoryID,
+			PaymentMethodID: payload.Replacement.PaymentMethodID,
+			OccurredAt:      payload.Replacement.OccurredAt.UTC(),
+			Note:            payload.Replacement.Note,
+			CreatedAt:       now,
+		}
+		if err := tx.Create(&replacementRow).Error; err != nil {
+			return domain.Confirmation{}, fmt.Errorf("insert replacement entry through GORM: %w", err)
+		}
+		replacement := replacementRow.domain()
+		confirmation.Replacement = &replacement
+	}
+	return confirmation, nil
+}
+
+func markActionConfirmed(tx *gorm.DB, action *domain.PendingAction, now time.Time) error {
+	update := tx.Model(&pendingActionRow{}).
+		Where("id = ? AND user_id = ? AND status = ?", action.ID, action.UserID, domain.ActionPending).
+		Updates(map[string]any{
+			"status":     domain.ActionConfirmed,
+			"decided_at": now,
+			"updated_at": now,
+		})
+	if update.Error != nil {
+		return fmt.Errorf("mark action confirmed: %w", update.Error)
+	}
+	if update.RowsAffected != 1 {
+		return fmt.Errorf("%w: concurrent state change", domain.ErrActionNotConfirmable)
+	}
+	action.Status = domain.ActionConfirmed
+	action.DecidedAt = &now
+	action.UpdatedAt = now
+	return nil
+}
+
+func getEntryForUpdate(tx *gorm.DB, userID, entryID string) (ledgerEntryRow, error) {
 	var row ledgerEntryRow
 	result := tx.Model(&ledgerEntryRow{}).
 		Select(ledgerEntryColumns).
-		Where("action_id = ? AND user_id = ?", actionID, userID).
-		Order("entry_no").
+		Where("id = ? AND user_id = ?", entryID, userID).
+		Clauses(clause.Locking{Strength: "UPDATE"}).
 		Take(&row)
 	if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-		return ledgerEntryRow{}, domain.ErrLedgerInconsistent
+		return ledgerEntryRow{}, domain.ErrEntryNotFound
 	}
 	if result.Error != nil {
-		return ledgerEntryRow{}, fmt.Errorf("load ledger entry through GORM: %w", result.Error)
+		return ledgerEntryRow{}, fmt.Errorf("load ledger entry for update through GORM: %w", result.Error)
 	}
 	return row, nil
+}
+
+func getEntriesByActionID(tx *gorm.DB, userID, actionID string) ([]ledgerEntryRow, error) {
+	var rows []ledgerEntryRow
+	if err := tx.Model(&ledgerEntryRow{}).
+		Select(ledgerEntryColumns).
+		Where("action_id = ? AND user_id = ?", actionID, userID).
+		Order("entry_no").
+		Find(&rows).Error; err != nil {
+		return nil, fmt.Errorf("load ledger entries through GORM: %w", err)
+	}
+	if len(rows) == 0 {
+		return nil, domain.ErrLedgerInconsistent
+	}
+	return rows, nil
+}
+
+func confirmationFromEntries(action domain.PendingAction, rows []ledgerEntryRow) (domain.Confirmation, error) {
+	switch action.Kind {
+	case domain.ActionKindCreateEntry:
+		if len(rows) != 1 {
+			return domain.Confirmation{}, fmt.Errorf("%w: create_entry posted %d entries", domain.ErrLedgerInconsistent, len(rows))
+		}
+		return domain.Confirmation{Action: action, Entry: rows[0].domain()}, nil
+	case domain.ActionKindCorrectEntry:
+		if len(rows) < 1 || len(rows) > 2 || rows[0].EntryType != string(domain.EntryReversal) {
+			return domain.Confirmation{}, fmt.Errorf("%w: invalid correction entries", domain.ErrLedgerInconsistent)
+		}
+		reversal := rows[0].domain()
+		confirmation := domain.Confirmation{Action: action, Reversal: &reversal}
+		if len(rows) == 2 {
+			replacement := rows[1].domain()
+			confirmation.Replacement = &replacement
+		}
+		return confirmation, nil
+	default:
+		return domain.Confirmation{}, fmt.Errorf("%w: unsupported action kind %q", domain.ErrLedgerInconsistent, action.Kind)
+	}
 }

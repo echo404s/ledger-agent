@@ -19,6 +19,11 @@ const (
 	EntryReversal EntryType = "reversal"
 )
 
+const (
+	ActionKindCreateEntry  = "create_entry"
+	ActionKindCorrectEntry = "correct_entry"
+)
+
 // ActionStatus is the lifecycle state of a pending user decision.
 type ActionStatus string
 
@@ -39,6 +44,9 @@ var (
 	ErrActionAlreadyPending = errors.New("conversation already has a pending action")
 	ErrActionExpired        = errors.New("action has expired")
 	ErrLedgerInconsistent   = errors.New("confirmed action has no ledger entry")
+	ErrEntryNotFound        = errors.New("ledger entry not found")
+	ErrEntryAlreadyReversed = errors.New("ledger entry has already been reversed")
+	ErrEntryNotCorrectable  = errors.New("ledger entry cannot be corrected")
 )
 
 // EntryDraft is the validated payload stored inside a create_entry action.
@@ -51,6 +59,27 @@ type EntryDraft struct {
 	PaymentMethodID string    `json:"payment_method_id"`
 	OccurredAt      time.Time `json:"occurred_at"`
 	Note            string    `json:"note"`
+}
+
+// CorrectionDraft is the payload stored inside a correct_entry action.
+// A nil Replacement represents deletion through reversal only. A non-nil
+// Replacement represents modification through reversal plus a new entry.
+type CorrectionDraft struct {
+	OriginalEntryID string      `json:"original_entry_id"`
+	Replacement     *EntryDraft `json:"replacement,omitempty"`
+}
+
+// Validate checks invariants for a reversal or correction payload.
+func (d CorrectionDraft) Validate() error {
+	if d.OriginalEntryID == "" {
+		return fmt.Errorf("%w: original_entry_id is required", ErrInvalidInput)
+	}
+	if d.Replacement != nil {
+		if err := d.Replacement.Validate(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Validate checks invariants that must hold when a draft is created or read
@@ -125,6 +154,42 @@ type LedgerEntry struct {
 
 // Confirmation is the idempotent result returned for a confirmed action.
 type Confirmation struct {
-	Action PendingAction `json:"action"`
-	Entry  LedgerEntry   `json:"entry"`
+	Action      PendingAction `json:"action"`
+	Entry       LedgerEntry   `json:"entry,omitzero"`
+	Reversal    *LedgerEntry  `json:"reversal,omitempty"`
+	Replacement *LedgerEntry  `json:"replacement,omitempty"`
+}
+
+// LedgerFilter describes bounded, read-only ledger queries.
+type LedgerFilter struct {
+	UserID          string
+	Start           *time.Time
+	End             *time.Time
+	CategoryID      string
+	PaymentMethodID string
+	EntryTypes      []EntryType
+	Limit           int
+	Offset          int
+}
+
+// CategoryAggregate is a signed net total for one category in a time range.
+type CategoryAggregate struct {
+	CategoryID   string    `json:"category_id"`
+	CategoryName string    `json:"category_name"`
+	CategoryKind EntryType `json:"category_kind"`
+	AmountMinor  int64     `json:"amount_minor"`
+	EntryCount   int64     `json:"entry_count"`
+}
+
+// PeriodReport is a period summary grouped by category. ExpenseMinor is the
+// positive net amount spent, IncomeMinor is the positive net income, and
+// NetMinor equals IncomeMinor minus ExpenseMinor.
+type PeriodReport struct {
+	Period       string              `json:"period"`
+	Start        time.Time           `json:"start"`
+	End          time.Time           `json:"end"`
+	IncomeMinor  int64               `json:"income_minor"`
+	ExpenseMinor int64               `json:"expense_minor"`
+	NetMinor     int64               `json:"net_minor"`
+	Categories   []CategoryAggregate `json:"categories"`
 }

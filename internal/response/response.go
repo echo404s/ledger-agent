@@ -25,6 +25,9 @@ const (
 	CodeActionNotCancellable BusinessCode = 20004
 	CodeActionAlreadyPending BusinessCode = 20005
 	CodeLedgerInconsistent   BusinessCode = 30001
+	CodeEntryNotFound        BusinessCode = 30002
+	CodeEntryAlreadyReversed BusinessCode = 30003
+	CodeEntryNotCorrectable  BusinessCode = 30004
 	CodeInternalError        BusinessCode = 99999
 )
 
@@ -62,6 +65,12 @@ func (c BusinessCode) Message() string {
 		return "当前会话已有待确认动作"
 	case CodeLedgerInconsistent:
 		return "已确认动作缺少对应流水"
+	case CodeEntryNotFound:
+		return "流水不存在"
+	case CodeEntryAlreadyReversed:
+		return "流水已被冲正"
+	case CodeEntryNotCorrectable:
+		return "该流水不支持冲正或更正"
 	default:
 		return "服务器内部错误"
 	}
