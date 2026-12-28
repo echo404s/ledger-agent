@@ -35,7 +35,6 @@ func NewLedgerHandler(ledger LedgerService) *LedgerHandler {
 }
 
 type createManualEntryRequest struct {
-	UserID          string    `json:"user_id"`
 	ConversationID  string    `json:"conversation_id"`
 	EntryType       string    `json:"entry_type"`
 	Amount          string    `json:"amount"`
@@ -45,19 +44,20 @@ type createManualEntryRequest struct {
 	Note            string    `json:"note"`
 }
 
-type actionDecisionRequest struct {
-	UserID string `json:"user_id"`
-}
-
 // CreateManualEntry stores a pending expense or income draft.
 func (h *LedgerHandler) CreateManualEntry(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
 	var request createManualEntryRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		response.Fail(c, response.CodeInvalidRequest, "")
 		return
 	}
 	action, err := h.ledger.CreateManualEntry(c.Request.Context(), service.CreateManualEntryInput{
-		UserID:          request.UserID,
+		UserID:          user.ID,
 		ConversationID:  request.ConversationID,
 		EntryType:       request.EntryType,
 		Amount:          request.Amount,
@@ -76,12 +76,12 @@ func (h *LedgerHandler) CreateManualEntry(c *gin.Context) {
 // ConfirmAction confirms a pending action. Repeated confirmation returns the
 // same ledger entry and HTTP 200.
 func (h *LedgerHandler) ConfirmAction(c *gin.Context) {
-	var request actionDecisionRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		response.Fail(c, response.CodeInvalidRequest, "")
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
 		return
 	}
-	confirmation, err := h.ledger.ConfirmAction(c.Request.Context(), request.UserID, c.Param("id"))
+	confirmation, err := h.ledger.ConfirmAction(c.Request.Context(), user.ID, c.Param("id"))
 	if err != nil {
 		writeLedgerError(c, err)
 		return
@@ -91,12 +91,12 @@ func (h *LedgerHandler) ConfirmAction(c *gin.Context) {
 
 // CancelAction cancels a pending action without writing to the ledger.
 func (h *LedgerHandler) CancelAction(c *gin.Context) {
-	var request actionDecisionRequest
-	if err := c.ShouldBindJSON(&request); err != nil {
-		response.Fail(c, response.CodeInvalidRequest, "")
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
 		return
 	}
-	action, err := h.ledger.CancelAction(c.Request.Context(), request.UserID, c.Param("id"))
+	action, err := h.ledger.CancelAction(c.Request.Context(), user.ID, c.Param("id"))
 	if err != nil {
 		writeLedgerError(c, err)
 		return

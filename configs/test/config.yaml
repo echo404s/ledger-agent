@@ -23,3 +23,8 @@ database:
   health_timeout: 2s
 
 shutdown_timeout: 5s
+
+auth:
+  session_ttl: 24h
+  cookie_secure: false
+  cookie_same_site: lax

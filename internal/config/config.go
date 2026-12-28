@@ -24,7 +24,15 @@ type Config struct {
 	Timezone        string        `yaml:"timezone"`
 	HTTP            HTTP          `yaml:"http"`
 	Database        Database      `yaml:"database"`
+	Auth            Auth          `yaml:"auth"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
+}
+
+// Auth controls server-side login sessions and their cookie attributes.
+type Auth struct {
+	SessionTTL     time.Duration `yaml:"session_ttl"`
+	CookieSecure   bool          `yaml:"cookie_secure"`
+	CookieSameSite string        `yaml:"cookie_same_site"`
 }
 
 // HTTP describes the listening address and server-side timeouts.
@@ -137,6 +145,17 @@ func (c Config) Validate() error {
 	}
 	if c.Database.ConnectTimeout <= 0 || c.Database.HealthTimeout <= 0 {
 		return fmt.Errorf("database timeouts must be positive durations")
+	}
+	if c.Auth.SessionTTL <= 0 {
+		return fmt.Errorf("auth.session_ttl must be a positive duration")
+	}
+	switch c.Auth.CookieSameSite {
+	case "lax", "strict", "none":
+	default:
+		return fmt.Errorf("auth.cookie_same_site must be lax, strict, or none")
+	}
+	if c.Auth.CookieSameSite == "none" && !c.Auth.CookieSecure {
+		return fmt.Errorf("auth.cookie_secure must be true when cookie_same_site is none")
 	}
 	if c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("shutdown_timeout must be a positive duration")

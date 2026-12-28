@@ -7,12 +7,14 @@ import (
 
 	"github.com/echo404/ledger-agent/internal/handler"
 	"github.com/echo404/ledger-agent/internal/response"
+	"github.com/echo404/ledger-agent/web"
 )
 
 // Dependencies are the HTTP handlers bound by the router.
 type Dependencies struct {
 	Health *handler.HealthHandler
 	Ledger *handler.LedgerHandler
+	Auth   *handler.AuthHandler
 }
 
 // New builds the HTTP routing table.
@@ -33,12 +35,20 @@ func New(dependencies Dependencies) *gin.Engine {
 
 	engine.GET("/livez", dependencies.Health.Live)
 	engine.GET("/healthz", dependencies.Health.Ready)
-	engine.POST("/api/v1/actions/manual", dependencies.Ledger.CreateManualEntry)
-	engine.POST("/api/v1/actions/:id/confirm", dependencies.Ledger.ConfirmAction)
-	engine.POST("/api/v1/actions/:id/cancel", dependencies.Ledger.CancelAction)
-	engine.POST("/api/v1/entries/:id/reverse", dependencies.Ledger.RequestEntryReversal)
-	engine.POST("/api/v1/entries/:id/correct", dependencies.Ledger.RequestEntryCorrection)
-	engine.GET("/api/v1/entries", dependencies.Ledger.ListEntries)
-	engine.GET("/api/v1/reports/categories", dependencies.Ledger.PeriodCategoryReport)
+	web.Register(engine)
+
+	engine.POST("/api/v1/auth/login", dependencies.Auth.Login)
+	engine.POST("/api/v1/auth/logout", dependencies.Auth.Logout)
+	protected := engine.Group("/api/v1")
+	protected.Use(dependencies.Auth.RequireAuth)
+	protected.GET("/auth/me", dependencies.Auth.Me)
+	protected.GET("/meta", dependencies.Auth.Metadata)
+	protected.POST("/actions/manual", dependencies.Ledger.CreateManualEntry)
+	protected.POST("/actions/:id/confirm", dependencies.Ledger.ConfirmAction)
+	protected.POST("/actions/:id/cancel", dependencies.Ledger.CancelAction)
+	protected.POST("/entries/:id/reverse", dependencies.Ledger.RequestEntryReversal)
+	protected.POST("/entries/:id/correct", dependencies.Ledger.RequestEntryCorrection)
+	protected.GET("/entries", dependencies.Ledger.ListEntries)
+	protected.GET("/reports/categories", dependencies.Ledger.PeriodCategoryReport)
 	return engine
 }

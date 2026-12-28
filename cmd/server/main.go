@@ -73,7 +73,12 @@ func run(configPath string) error {
 	healthHandler := handler.NewHealthHandler(version, healthService)
 	ledgerService := service.NewLedgerService(postgres, clock, 24*time.Hour)
 	ledgerHandler := handler.NewLedgerHandler(ledgerService)
-	httpRouter := router.New(router.Dependencies{Health: healthHandler, Ledger: ledgerHandler})
+	authService := service.NewAuthService(postgres, cfg.Auth.SessionTTL)
+	authHandler := handler.NewAuthHandler(authService, handler.AuthHandlerConfig{
+		CookieSecure:   cfg.Auth.CookieSecure,
+		CookieSameSite: cfg.Auth.CookieSameSite,
+	})
+	httpRouter := router.New(router.Dependencies{Health: healthHandler, Ledger: ledgerHandler, Auth: authHandler})
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,
 		Handler:           httpRouter,

@@ -15,12 +15,10 @@ import (
 )
 
 type createEntryActionRequest struct {
-	UserID         string `json:"user_id"`
 	ConversationID string `json:"conversation_id"`
 }
 
 type correctEntryActionRequest struct {
-	UserID          string    `json:"user_id"`
 	ConversationID  string    `json:"conversation_id"`
 	EntryType       string    `json:"entry_type"`
 	Amount          string    `json:"amount"`
@@ -33,12 +31,17 @@ type correctEntryActionRequest struct {
 // RequestEntryReversal creates a pending action for deleting an entry through
 // a reversal. The ledger changes only after the action is confirmed.
 func (h *LedgerHandler) RequestEntryReversal(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
 	var request createEntryActionRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		response.Fail(c, response.CodeInvalidRequest, "")
 		return
 	}
-	action, err := h.ledger.RequestEntryReversal(c.Request.Context(), request.UserID, request.ConversationID, c.Param("id"))
+	action, err := h.ledger.RequestEntryReversal(c.Request.Context(), user.ID, request.ConversationID, c.Param("id"))
 	if err != nil {
 		writeLedgerError(c, err)
 		return
@@ -49,13 +52,18 @@ func (h *LedgerHandler) RequestEntryReversal(c *gin.Context) {
 // RequestEntryCorrection creates a pending action for modifying an entry. The
 // confirmation transaction posts both reversal and replacement entries.
 func (h *LedgerHandler) RequestEntryCorrection(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
 	var request correctEntryActionRequest
 	if err := c.ShouldBindJSON(&request); err != nil {
 		response.Fail(c, response.CodeInvalidRequest, "")
 		return
 	}
 	action, err := h.ledger.RequestEntryCorrection(c.Request.Context(), service.EntryCorrectionInput{
-		UserID:          request.UserID,
+		UserID:          user.ID,
 		ConversationID:  request.ConversationID,
 		EntryID:         c.Param("id"),
 		EntryType:       request.EntryType,
@@ -75,8 +83,13 @@ func (h *LedgerHandler) RequestEntryCorrection(c *gin.Context) {
 // ListEntries returns immutable ledger rows filtered by user, time, category,
 // payment method, and entry type.
 func (h *LedgerHandler) ListEntries(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
 	filter := domain.LedgerFilter{
-		UserID:          c.Query("user_id"),
+		UserID:          user.ID,
 		CategoryID:      c.Query("category_id"),
 		PaymentMethodID: c.Query("payment_method_id"),
 	}
@@ -119,6 +132,11 @@ func (h *LedgerHandler) ListEntries(c *gin.Context) {
 // PeriodCategoryReport returns signed category totals and income/expense
 // summaries for a named business period.
 func (h *LedgerHandler) PeriodCategoryReport(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
 	reference, err := parseOptionalRFC3339(c.Query("reference"))
 	if err != nil {
 		response.Fail(c, response.CodeInvalidInput, "reference must be RFC3339")
@@ -130,7 +148,7 @@ func (h *LedgerHandler) PeriodCategoryReport(c *gin.Context) {
 	}
 	report, err := h.ledger.PeriodCategoryReport(
 		c.Request.Context(),
-		c.Query("user_id"),
+		user.ID,
 		biztime.Period(c.Query("period")),
 		referenceTime,
 	)
