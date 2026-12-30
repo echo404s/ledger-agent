@@ -72,6 +72,59 @@ type wireAPIError struct {
 	Code    json.RawMessage `json:"code,omitempty"`
 }
 
+const maxProviderErrorMessageRunes = 1024
+
+// parseUpstreamError 从上游错误响应体中提取供应商标识码和错误消息。
+// 优先使用 error.code；缺失或为 null 时回退到 error.type。消息为空时回退到顶层 message。
+// 响应体不是合法 JSON 或结构不符合预期时返回两个空字符串，由调用方继续按 HTTP 状态码分类。
+func parseUpstreamError(body []byte) (providerCode, message string) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return "", ""
+	}
+	var parsed errorResponse
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return "", ""
+	}
+	if parsed.Error != nil {
+		message = strings.TrimSpace(parsed.Error.Message)
+		providerCode = decodeRawScalar(parsed.Error.Code)
+		if providerCode == "" {
+			providerCode = strings.TrimSpace(parsed.Error.Type)
+		}
+	}
+	if message == "" {
+		message = strings.TrimSpace(parsed.Message)
+	}
+	return providerCode, truncateErrorMessage(message)
+}
+
+// decodeRawScalar 将错误码原始值转换为字符串，支持 JSON 字符串、数字和 null。
+func decodeRawScalar(raw json.RawMessage) string {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(trimmed, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+	var number json.Number
+	if err := json.Unmarshal(trimmed, &number); err == nil {
+		return number.String()
+	}
+	return ""
+}
+
+// truncateErrorMessage 按 Unicode 字符数限制上游消息长度，避免异常长错误占满日志。
+func truncateErrorMessage(message string) string {
+	runes := []rune(message)
+	if len(runes) <= maxProviderErrorMessageRunes {
+		return message
+	}
+	return string(runes[:maxProviderErrorMessageRunes]) + "…"
+}
+
 // mapFinishReason 将上游结束原因映射为内部统一常量，并保留上游原始值。
 // 空值或无法识别的值统一映射为 FinishReasonUnknown。
 func mapFinishReason(raw string) llm.FinishReason {
