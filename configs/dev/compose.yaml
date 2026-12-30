@@ -1,5 +1,4 @@
-# Local Docker Compose configuration. The application connects to the
-# PostgreSQL service over the Compose network instead of localhost.
+# 本地 Docker Compose 配置，应用通过 Compose 网络中的 postgres 服务连接数据库。
 environment: development
 log_level: info
 timezone: Asia/Shanghai
@@ -28,3 +27,11 @@ auth:
   session_ttl: 168h
   cookie_secure: false
   cookie_same_site: lax
+
+llm:
+  provider: fake
+  base_url: https://api.deepseek.com
+  api_key: ""
+  model: deepseek-chat
+  request_timeout: 30s
+  max_response_bytes: 1048576

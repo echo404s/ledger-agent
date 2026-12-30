@@ -1,4 +1,4 @@
-// Package config loads and validates application settings from YAML files.
+// Package config 从 YAML 文件加载并校验应用配置。
 package config
 
 import (
@@ -17,7 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Config contains the process-level settings required by the server.
+// Config 保存服务进程所需的全部配置。
 type Config struct {
 	Environment     string        `yaml:"environment"`
 	LogLevel        string        `yaml:"log_level"`
@@ -25,17 +25,18 @@ type Config struct {
 	HTTP            HTTP          `yaml:"http"`
 	Database        Database      `yaml:"database"`
 	Auth            Auth          `yaml:"auth"`
+	LLM             LLM           `yaml:"llm"`
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout"`
 }
 
-// Auth controls server-side login sessions and their cookie attributes.
+// Auth 控制服务端登录会话及会话 Cookie 属性。
 type Auth struct {
 	SessionTTL     time.Duration `yaml:"session_ttl"`
 	CookieSecure   bool          `yaml:"cookie_secure"`
 	CookieSameSite string        `yaml:"cookie_same_site"`
 }
 
-// HTTP describes the listening address and server-side timeouts.
+// HTTP 描述监听地址和服务端超时。
 type HTTP struct {
 	Addr              string        `yaml:"addr"`
 	ReadHeaderTimeout time.Duration `yaml:"read_header_timeout"`
@@ -44,7 +45,7 @@ type HTTP struct {
 	IdleTimeout       time.Duration `yaml:"idle_timeout"`
 }
 
-// Database describes how the application connects to PostgreSQL.
+// Database 描述 PostgreSQL 连接与连接池配置。
 type Database struct {
 	Host           string        `yaml:"host"`
 	Port           uint16        `yaml:"port"`
@@ -57,8 +58,24 @@ type Database struct {
 	HealthTimeout  time.Duration `yaml:"health_timeout"`
 }
 
-// Load decodes one YAML configuration file, rejects unknown fields and extra
-// documents, and validates the resulting configuration.
+// LLM 描述模型供应商、协议地址、凭据和单次调用限制。
+type LLM struct {
+	Provider         string        `yaml:"provider"`
+	BaseURL          string        `yaml:"base_url"`
+	APIKey           string        `yaml:"api_key"`
+	Model            string        `yaml:"model"`
+	RequestTimeout   time.Duration `yaml:"request_timeout"`
+	MaxResponseBytes int64         `yaml:"max_response_bytes"`
+}
+
+const (
+	llmProviderFake     = "fake"
+	llmProviderDeepSeek = "deepseek"
+	minLLMResponseBytes = 1024
+	maxLLMResponseBytes = 64 * 1024 * 1024
+)
+
+// Load 读取单个 YAML 配置文件，拒绝未知字段和额外文档，并校验最终配置。
 func Load(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -87,6 +104,10 @@ func Load(path string) (Config, error) {
 	cfg.Database.User = strings.TrimSpace(cfg.Database.User)
 	cfg.Database.Name = strings.TrimSpace(cfg.Database.Name)
 	cfg.Database.SSLMode = strings.ToLower(strings.TrimSpace(cfg.Database.SSLMode))
+	cfg.LLM.Provider = strings.ToLower(strings.TrimSpace(cfg.LLM.Provider))
+	cfg.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.LLM.BaseURL), "/")
+	cfg.LLM.APIKey = strings.TrimSpace(cfg.LLM.APIKey)
+	cfg.LLM.Model = strings.TrimSpace(cfg.LLM.Model)
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, fmt.Errorf("validate config file %q: %w", path, err)
@@ -94,7 +115,7 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
-// Validate checks required fields and bounded values.
+// Validate 检查必填字段、取值范围及环境相关约束。
 func (c Config) Validate() error {
 	switch c.Environment {
 	case "development", "test", "production":
@@ -157,13 +178,46 @@ func (c Config) Validate() error {
 	if c.Auth.CookieSameSite == "none" && !c.Auth.CookieSecure {
 		return fmt.Errorf("auth.cookie_secure must be true when cookie_same_site is none")
 	}
+	if err := c.LLM.Validate(c.Environment); err != nil {
+		return err
+	}
 	if c.ShutdownTimeout <= 0 {
 		return fmt.Errorf("shutdown_timeout must be a positive duration")
 	}
 	return nil
 }
 
-// ConnectionString returns a PostgreSQL URL with credentials safely escaped.
+// Validate 校验模型配置及当前环境是否允许使用该供应商。
+func (l LLM) Validate(environment string) error {
+	switch l.Provider {
+	case llmProviderFake:
+		if environment == "production" {
+			return fmt.Errorf("llm.provider fake is not allowed in production")
+		}
+	case llmProviderDeepSeek:
+		if l.APIKey == "" {
+			return fmt.Errorf("llm.api_key must not be empty when llm.provider is deepseek")
+		}
+		parsed, err := url.Parse(l.BaseURL)
+		if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+			return fmt.Errorf("llm.base_url must be an absolute http or https URL")
+		}
+	default:
+		return fmt.Errorf("llm.provider must be fake or deepseek")
+	}
+	if l.Model == "" {
+		return fmt.Errorf("llm.model must not be empty")
+	}
+	if l.RequestTimeout <= 0 {
+		return fmt.Errorf("llm.request_timeout must be a positive duration")
+	}
+	if l.MaxResponseBytes < minLLMResponseBytes || l.MaxResponseBytes > maxLLMResponseBytes {
+		return fmt.Errorf("llm.max_response_bytes must be between %d and %d", minLLMResponseBytes, maxLLMResponseBytes)
+	}
+	return nil
+}
+
+// ConnectionString 返回凭据已正确转义的 PostgreSQL URL。
 func (d Database) ConnectionString() string {
 	u := &url.URL{
 		Scheme: "postgres",

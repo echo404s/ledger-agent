@@ -93,6 +93,14 @@ auth:
   session_ttl: 168h
   cookie_secure: false
   cookie_same_site: lax
+
+llm:
+  provider: fake
+  base_url: https://api.deepseek.com
+  api_key: ""
+  model: deepseek-chat
+  request_timeout: 30s
+  max_response_bytes: 1048576
 ```
 
 | 配置项 | 说明 |
@@ -111,8 +119,16 @@ auth:
 | `auth.session_ttl` | 登录会话有效期 |
 | `auth.cookie_secure` | 会话 Cookie 是否仅通过 HTTPS 发送；生产必须为 `true` |
 | `auth.cookie_same_site` | Cookie SameSite：`lax`、`strict` 或 `none` |
+| `llm.provider` | 模型供应商标识，只允许 `fake` 或 `deepseek`；生产环境禁止使用 `fake` |
+| `llm.base_url` | DeepSeek 兼容接口的基础地址；`deepseek` 模式必须是绝对 HTTP 或 HTTPS URL |
+| `llm.api_key` | DeepSeek API Key；`deepseek` 模式不能为空，真实密钥不得提交到仓库 |
+| `llm.model` | 默认模型名，不能为空 |
+| `llm.request_timeout` | 单次模型调用超时，必须为正时长 |
+| `llm.max_response_bytes` | 单次模型响应体大小上限，允许范围 1024 到 67108864 字节 |
 
 `dev` 配置只保存本地开发凭据，Compose 数据库服务使用同一组本地值。`test` 使用独立端口和数据库名，防止与开发数据混用。`prod/config.yaml` 中的 `database.internal`、`ledger_app`、`REPLACE_WITH_PRODUCTION_SECRET` 都是部署前必须替换的占位符；真实生产配置应放在仓库外或 `.gitignore` 覆盖的 `configs/prod/*.local.yaml`、`configs/prod/*.secret.yaml`。部署时还应限制数据库网络暴露，并按实际 TLS 终止方式设置 `database.ssl_mode`。
+
+模型配置在开发、测试和 Compose 配置中默认使用 `provider: fake`，无需 API Key 即可离线开发。生产模板使用 `provider: deepseek`，其中的 `REPLACE_WITH_DEEPSEEK_API_KEY` 必须在部署前替换。配置加载阶段会拒绝未知 provider、非正数 `request_timeout`、越界 `max_response_bytes`、缺少 Key 或 URL 非法的 DeepSeek 配置，以及生产环境使用 `fake` 的组合。
 
 ## 手机页面与独立测试环境
 

@@ -1,5 +1,4 @@
-# Isolated local test environment. Uses dedicated ports and database names so
-# it does not share data with the development environment.
+# 独立本地测试环境，使用专用端口和数据库名，不与开发环境共用数据。
 environment: test
 log_level: info
 timezone: Asia/Shanghai
@@ -28,3 +27,11 @@ auth:
   session_ttl: 24h
   cookie_secure: false
   cookie_same_site: lax
+
+llm:
+  provider: fake
+  base_url: https://api.deepseek.com
+  api_key: ""
+  model: deepseek-chat
+  request_timeout: 30s
+  max_response_bytes: 1048576
