@@ -28,9 +28,9 @@ auth:
   cookie_same_site: lax
 
 llm:
-  provider: fake
+  provider: deepseek
   base_url: https://api.deepseek.com
-  api_key: ""
+  api_key: REPLACE_WITH_DEEPSEEK_API_KEY
   model: deepseek-chat
   request_timeout: 30s
   max_response_bytes: 1048576
