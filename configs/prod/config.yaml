@@ -1,5 +1,4 @@
-# Production template. Replace every placeholder and prefer mounting a
-# deployment-specific file at runtime instead of committing real credentials.
+# 生产配置模板。部署前必须替换所有占位符，建议运行时挂载仓库外的实际配置，不要提交真实凭据。
 environment: production
 log_level: info
 timezone: Asia/Shanghai
@@ -28,3 +27,11 @@ auth:
   session_ttl: 72h
   cookie_secure: true
   cookie_same_site: lax
+
+llm:
+  provider: deepseek
+  base_url: https://api.deepseek.com
+  api_key: REPLACE_WITH_DEEPSEEK_API_KEY
+  model: deepseek-chat
+  request_timeout: 30s
+  max_response_bytes: 1048576

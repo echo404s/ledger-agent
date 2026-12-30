@@ -1,4 +1,4 @@
-# Local development configuration. Do not reuse these credentials in production.
+# 本地开发配置，请勿在生产环境复用这里的数据库凭据。
 environment: development
 log_level: info
 timezone: Asia/Shanghai
@@ -27,3 +27,11 @@ auth:
   session_ttl: 168h
   cookie_secure: false
   cookie_same_site: lax
+
+llm:
+  provider: fake
+  base_url: https://api.deepseek.com
+  api_key: ""
+  model: deepseek-chat
+  request_timeout: 30s
+  max_response_bytes: 1048576
