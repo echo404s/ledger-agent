@@ -69,8 +69,13 @@ type LLM struct {
 }
 
 const (
-	llmProviderFake     = "fake"
-	llmProviderDeepSeek = "deepseek"
+	// LLMProviderFake 表示使用不访问网络的脚本化假模型。
+	LLMProviderFake = "fake"
+	// LLMProviderDeepSeek 表示使用 DeepSeek 兼容接口。
+	LLMProviderDeepSeek = "deepseek"
+	// DefaultLLMProvider 是未显式配置 provider 时的默认供应商。
+	DefaultLLMProvider = LLMProviderDeepSeek
+
 	minLLMResponseBytes = 1024
 	maxLLMResponseBytes = 64 * 1024 * 1024
 )
@@ -105,6 +110,9 @@ func Load(path string) (Config, error) {
 	cfg.Database.Name = strings.TrimSpace(cfg.Database.Name)
 	cfg.Database.SSLMode = strings.ToLower(strings.TrimSpace(cfg.Database.SSLMode))
 	cfg.LLM.Provider = strings.ToLower(strings.TrimSpace(cfg.LLM.Provider))
+	if cfg.LLM.Provider == "" {
+		cfg.LLM.Provider = DefaultLLMProvider
+	}
 	cfg.LLM.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.LLM.BaseURL), "/")
 	cfg.LLM.APIKey = strings.TrimSpace(cfg.LLM.APIKey)
 	cfg.LLM.Model = strings.TrimSpace(cfg.LLM.Model)
@@ -190,11 +198,11 @@ func (c Config) Validate() error {
 // Validate 校验模型配置及当前环境是否允许使用该供应商。
 func (l LLM) Validate(environment string) error {
 	switch l.Provider {
-	case llmProviderFake:
+	case LLMProviderFake:
 		if environment == "production" {
 			return fmt.Errorf("llm.provider fake is not allowed in production")
 		}
-	case llmProviderDeepSeek:
+	case LLMProviderDeepSeek:
 		if l.APIKey == "" {
 			return fmt.Errorf("llm.api_key must not be empty when llm.provider is deepseek")
 		}

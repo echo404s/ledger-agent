@@ -95,9 +95,9 @@ auth:
   cookie_same_site: lax
 
 llm:
-  provider: fake
+  provider: deepseek
   base_url: https://api.deepseek.com
-  api_key: ""
+  api_key: REPLACE_WITH_DEEPSEEK_API_KEY
   model: deepseek-chat
   request_timeout: 30s
   max_response_bytes: 1048576
@@ -128,7 +128,9 @@ llm:
 
 `dev` 配置只保存本地开发凭据，Compose 数据库服务使用同一组本地值。`test` 使用独立端口和数据库名，防止与开发数据混用。`prod/config.yaml` 中的 `database.internal`、`ledger_app`、`REPLACE_WITH_PRODUCTION_SECRET` 都是部署前必须替换的占位符；真实生产配置应放在仓库外或 `.gitignore` 覆盖的 `configs/prod/*.local.yaml`、`configs/prod/*.secret.yaml`。部署时还应限制数据库网络暴露，并按实际 TLS 终止方式设置 `database.ssl_mode`。
 
-模型配置在开发、测试和 Compose 配置中默认使用 `provider: fake`，无需 API Key 即可离线开发。生产模板使用 `provider: deepseek`，其中的 `REPLACE_WITH_DEEPSEEK_API_KEY` 必须在部署前替换。配置加载阶段会拒绝未知 provider、非正数 `request_timeout`、越界 `max_response_bytes`、缺少 Key 或 URL 非法的 DeepSeek 配置，以及生产环境使用 `fake` 的组合。
+开发、测试、生产和 Compose 模板默认使用 `provider: deepseek`，其中的 `REPLACE_WITH_DEEPSEEK_API_KEY` 必须在调用真实模型前替换。需要完全离线开发时可显式改为 `provider: fake` 并清空 `api_key`；生产环境仍禁止 fake。配置加载阶段会拒绝未知 provider、非正数 `request_timeout`、越界 `max_response_bytes`、缺少 Key 或 URL 非法的 DeepSeek 配置，以及生产环境使用 `fake` 的组合。
+
+应用组合根 `cmd/server/main.go` 通过 `newModelClient` 根据 `llm.provider` 构造 `deepseek.Client` 或 `fake.Client`，再以 `llm.Client` 接口注入 `service.AgentService`。当前阶段 AgentService 仅持有该客户端，尚未暴露对话接口或执行 Agent Loop；未获得真实 API Key 时不影响登录、手动记账、查账和更正。
 
 ## 手机页面与独立测试环境
 

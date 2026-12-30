@@ -18,12 +18,23 @@ import (
 	"github.com/echo404/ledger-agent/internal/config"
 	"github.com/echo404/ledger-agent/internal/dao"
 	"github.com/echo404/ledger-agent/internal/handler"
+	"github.com/echo404/ledger-agent/internal/llm"
+	"github.com/echo404/ledger-agent/internal/llm/deepseek"
+	"github.com/echo404/ledger-agent/internal/llm/fake"
 	"github.com/echo404/ledger-agent/internal/router"
 	"github.com/echo404/ledger-agent/internal/service"
 )
 
-// version is overridden at build time with -ldflags "-X main.version=...".
+// version 可以在构建时通过 -ldflags "-X main.version=..." 覆盖。
 var version = "dev"
+
+// application 保存由组合根装配、供各 Handler 使用的应用服务。
+type application struct {
+	healthService *service.HealthService
+	ledgerService *service.LedgerService
+	authService   *service.AuthService
+	agentService  *service.AgentService
+}
 
 func main() {
 	configPath := flag.String("config", "configs/dev/config.yaml", "path to the YAML configuration file")
@@ -45,6 +56,11 @@ func run(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("load business timezone: %w", err)
 	}
+	modelClient, err := newModelClient(cfg.LLM)
+	if err != nil {
+		return err
+	}
+	logger.Info("model client initialized", "provider", cfg.LLM.Provider, "model", cfg.LLM.Model)
 
 	if cfg.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
@@ -69,12 +85,15 @@ func run(configPath string) error {
 	}
 	logger.Info("database migrations ready", "schema_version", schemaVersion)
 
-	healthService := service.NewHealthService(postgres, cfg.Database.HealthTimeout)
-	healthHandler := handler.NewHealthHandler(version, healthService)
-	ledgerService := service.NewLedgerService(postgres, clock, 24*time.Hour)
-	ledgerHandler := handler.NewLedgerHandler(ledgerService)
-	authService := service.NewAuthService(postgres, cfg.Auth.SessionTTL)
-	authHandler := handler.NewAuthHandler(authService, handler.AuthHandlerConfig{
+	services := &application{
+		healthService: service.NewHealthService(postgres, cfg.Database.HealthTimeout),
+		ledgerService: service.NewLedgerService(postgres, clock, 24*time.Hour),
+		authService:   service.NewAuthService(postgres, cfg.Auth.SessionTTL),
+		agentService:  service.NewAgentService(modelClient),
+	}
+	healthHandler := handler.NewHealthHandler(version, services.healthService)
+	ledgerHandler := handler.NewLedgerHandler(services.ledgerService)
+	authHandler := handler.NewAuthHandler(services.authService, handler.AuthHandlerConfig{
 		CookieSecure:   cfg.Auth.CookieSecure,
 		CookieSameSite: cfg.Auth.CookieSameSite,
 	})
@@ -119,6 +138,29 @@ func run(configPath string) error {
 	}
 	logger.Info("http server stopped")
 	return nil
+}
+
+// newModelClient 根据模型配置创建实际客户端。
+// fake 仅用于显式的开发或测试配置；默认部署模板使用 deepseek。
+func newModelClient(cfg config.LLM) (llm.Client, error) {
+	switch cfg.Provider {
+	case config.LLMProviderDeepSeek:
+		client, err := deepseek.NewClient(deepseek.Config{
+			BaseURL:          cfg.BaseURL,
+			APIKey:           cfg.APIKey,
+			DefaultModel:     cfg.Model,
+			RequestTimeout:   cfg.RequestTimeout,
+			MaxResponseBytes: cfg.MaxResponseBytes,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("create DeepSeek model client: %w", err)
+		}
+		return client, nil
+	case config.LLMProviderFake:
+		return fake.New(), nil
+	default:
+		return nil, fmt.Errorf("unsupported model provider %q", cfg.Provider)
+	}
 }
 
 func newLogger(cfg config.Config) *slog.Logger {
