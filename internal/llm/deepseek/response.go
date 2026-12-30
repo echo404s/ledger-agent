@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
+	"time"
 
 	"github.com/echo404/ledger-agent/internal/llm"
 )
@@ -123,6 +125,38 @@ func truncateErrorMessage(message string) string {
 		return message
 	}
 	return string(runes[:maxProviderErrorMessageRunes]) + "…"
+}
+
+// mapHTTPError 将非成功 HTTP 响应映射为结构化模型错误。
+// 状态码决定错误种类；响应体提供供应商标识码和消息；响应头提供请求 ID 与重试等待时间。
+func mapHTTPError(statusCode int, header http.Header, body []byte, now time.Time) *llm.Error {
+	providerCode, message := parseUpstreamError(body)
+	requestID := extractRequestID(header)
+	modelErr := llm.NewHTTPError(
+		providerName,
+		statusCode,
+		providerCode,
+		requestID,
+		message,
+		nil,
+	)
+	if retryAfter := llm.ParseRetryAfter(header.Get("Retry-After"), now); retryAfter > 0 {
+		modelErr.RetryAfter = retryAfter
+	}
+	return modelErr
+}
+
+// extractRequestID 从响应头中提取上游请求或追踪 ID，优先使用 DeepSeek trace ID。
+func extractRequestID(header http.Header) string {
+	if header == nil {
+		return ""
+	}
+	for _, name := range []string{"x-ds-trace-id", "x-request-id"} {
+		if value := strings.TrimSpace(header.Get(name)); value != "" {
+			return value
+		}
+	}
+	return ""
 }
 
 // mapFinishReason 将上游结束原因映射为内部统一常量，并保留上游原始值。
