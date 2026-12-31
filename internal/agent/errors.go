@@ -33,6 +33,8 @@ var (
 	ErrInvalidArguments = errors.New("工具参数校验失败")
 	// ErrToolNotFound 表示注册表中不存在指定工具。
 	ErrToolNotFound = errors.New("工具不存在")
+	// ErrWriteProposalNotExecutable 表示写提议工具必须由应用服务处理，不能直接执行。
+	ErrWriteProposalNotExecutable = errors.New("写提议工具不能直接执行")
 )
 
 // ArgumentError 保存参数校验失败的位置和原因，位置采用 JSON Pointer 形式。
