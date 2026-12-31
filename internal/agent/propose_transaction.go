@@ -34,7 +34,12 @@ var proposeTransactionSchema = json.RawMessage(`{
 		},
 		"occurred_at":{
 			"type":"string",
-			"description":"交易发生时间，使用 RFC3339 格式并带时区；缺少时间信息时省略，由后端使用当前业务时间。"
+			"description":"仅当用户明确给出或可以确定换算具体日期时，填写带时区的 RFC3339 时间；用户只说“上周”“月底”“前几天”等模糊日期时不要猜测，也不要填写本字段，应改用 date_text。用户完全没提日期时两者都省略，由后端使用当前业务时间。"
+		},
+		"date_text":{
+			"type":"string",
+			"maxLength":100,
+			"description":"用户提到日期但无法确定具体自然日时，保存其原始模糊表达，例如“上周五”“月底”“前几天”；此时不要填写 occurred_at。日期已明确换算时省略本字段。"
 		},
 		"note":{
 			"type":"string",

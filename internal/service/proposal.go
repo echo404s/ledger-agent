@@ -15,6 +15,7 @@ const (
 	defaultExpenseCategoryCode = "other_expense"
 	defaultIncomeCategoryCode  = "other_income"
 	maxProposalNoteRunes       = 500
+	maxProposalDateTextRunes   = 100
 )
 
 // TransactionProposalNormalizer 将模型生成的交易参数归一化为完整草稿或明确追问。
@@ -63,7 +64,7 @@ func (n *TransactionProposalNormalizer) NormalizeAt(
 	decision.Draft.EntryType = n.normalizeEntryType(args.EntryType, decision.Draft.EntryType, &decision)
 	n.normalizeCategory(args.CategoryCode, metadata, base != nil, &decision)
 	n.normalizePaymentMethod(args.PaymentMethodCode, metadata, base != nil, &decision)
-	n.normalizeOccurredAt(args.OccurredAt, reference, &decision)
+	n.normalizeOccurredAt(args.OccurredAt, args.DateText, reference, &decision)
 	n.normalizeAmount(args.Amount, &decision)
 	n.normalizeNote(args.Note, &decision)
 
@@ -73,7 +74,7 @@ func (n *TransactionProposalNormalizer) NormalizeAt(
 	}
 	if len(decision.MissingFields) > 0 {
 		decision.Status = domain.ProposalNeedsClarification
-		decision.Question = proposalQuestion(decision.MissingFields, decision.Draft.Note)
+		decision.Question = proposalQuestion(decision.MissingFields, decision.Draft.Note, decision.Draft.DateText)
 		return decision
 	}
 	if _, err := decision.Draft.EntryDraft(); err != nil {
@@ -175,7 +176,7 @@ func (n *TransactionProposalNormalizer) normalizePaymentMethod(raw string, metad
 	addMissingField(decision, "payment_method_code")
 }
 
-func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw string, reference time.Time, decision *domain.TransactionProposalDecision) {
+func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText string, reference time.Time, decision *domain.TransactionProposalDecision) {
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, raw)
@@ -184,10 +185,30 @@ func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw string, referenc
 			return
 		}
 		decision.Draft.OccurredAt = parsed
+		decision.Draft.DateText = ""
+		decision.Draft.DateNeedsClarification = false
+		return
+	}
+	dateText = strings.TrimSpace(dateText)
+	if utf8.RuneCountInString(dateText) > maxProposalDateTextRunes {
+		addInvalidField(decision, "date_text", "date_text_too_long", "模糊日期表达不能超过 100 个字符")
+		return
+	}
+	if dateText != "" {
+		decision.Draft.OccurredAt = time.Time{}
+		decision.Draft.DateText = dateText
+		decision.Draft.DateNeedsClarification = true
+		addMissingField(decision, "occurred_at")
+		return
+	}
+	if decision.Draft.DateNeedsClarification {
+		addMissingField(decision, "occurred_at")
 		return
 	}
 	if decision.Draft.OccurredAt.IsZero() {
 		decision.Draft.OccurredAt = reference.In(n.clock.Location())
+		decision.Draft.DateText = ""
+		decision.Draft.DateNeedsClarification = false
 		addDefaultApplied(decision, "occurred_at")
 	}
 }
@@ -293,7 +314,7 @@ func addDefaultApplied(decision *domain.TransactionProposalDecision, field strin
 	decision.DefaultsApplied = append(decision.DefaultsApplied, field)
 }
 
-func proposalQuestion(missing []string, note string) string {
+func proposalQuestion(missing []string, note, dateText string) string {
 	questions := make([]string, 0, len(missing))
 	for _, field := range missing {
 		switch field {
@@ -307,6 +328,12 @@ func proposalQuestion(missing []string, note string) string {
 			questions = append(questions, "请问这笔交易使用的是哪种支付方式？")
 		case "category_code":
 			questions = append(questions, "请问这笔交易属于哪个分类？")
+		case "occurred_at":
+			if dateText != "" {
+				questions = append(questions, fmt.Sprintf("请问“%s”具体是哪一天？", dateText))
+			} else {
+				questions = append(questions, "请问这笔交易具体是哪一天发生的？")
+			}
 		}
 	}
 	return strings.Join(questions, " ")

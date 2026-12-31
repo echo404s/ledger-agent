@@ -108,6 +108,7 @@ func run(configPath string) error {
 		toolDispatcher,
 		service.DefaultAgentConfig(),
 		service.WithProposalSupport(proposalService, postgres),
+		service.WithBusinessClock(clock),
 	)
 	if err != nil {
 		return fmt.Errorf("create agent service: %w", err)
