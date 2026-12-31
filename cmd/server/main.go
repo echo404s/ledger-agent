@@ -14,6 +14,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/echo404/ledger-agent/internal/agent"
 	"github.com/echo404/ledger-agent/internal/biztime"
 	"github.com/echo404/ledger-agent/internal/config"
 	"github.com/echo404/ledger-agent/internal/dao"
@@ -61,6 +62,15 @@ func run(configPath string) error {
 		return err
 	}
 	logger.Info("model client initialized", "provider", cfg.LLM.Provider, "model", cfg.LLM.Model)
+	toolRegistry := agent.NewRegistry()
+	toolDispatcher, err := agent.NewDispatcher(toolRegistry, agent.DefaultDispatcherConfig())
+	if err != nil {
+		return fmt.Errorf("create tool dispatcher: %w", err)
+	}
+	agentService, err := service.NewAgentService(modelClient, toolRegistry, toolDispatcher, service.DefaultAgentConfig())
+	if err != nil {
+		return fmt.Errorf("create agent service: %w", err)
+	}
 
 	if cfg.Environment == "production" {
 		gin.SetMode(gin.ReleaseMode)
@@ -89,7 +99,7 @@ func run(configPath string) error {
 		healthService: service.NewHealthService(postgres, cfg.Database.HealthTimeout),
 		ledgerService: service.NewLedgerService(postgres, clock, 24*time.Hour),
 		authService:   service.NewAuthService(postgres, cfg.Auth.SessionTTL),
-		agentService:  service.NewAgentService(modelClient),
+		agentService:  agentService,
 	}
 	healthHandler := handler.NewHealthHandler(version, services.healthService)
 	ledgerHandler := handler.NewLedgerHandler(services.ledgerService)
