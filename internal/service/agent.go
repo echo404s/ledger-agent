@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/echo404/ledger-agent/internal/agent"
+	"github.com/echo404/ledger-agent/internal/biztime"
 	"github.com/echo404/ledger-agent/internal/llm"
 )
 
@@ -95,6 +97,7 @@ type AgentService struct {
 	config        AgentConfig
 	proposals     *TransactionProposalService
 	conversations AgentConversationRepository
+	location      *time.Location
 }
 
 // AgentOption 为 AgentService 注入可选的写提议与会话能力。
@@ -111,6 +114,17 @@ func WithProposalSupport(proposals *TransactionProposalService, conversations Ag
 		}
 		service.proposals = proposals
 		service.conversations = conversations
+		return nil
+	}
+}
+
+// WithBusinessClock 注入业务时区，用于系统提示中的当前本地日期与时间。
+func WithBusinessClock(clock *biztime.Clock) AgentOption {
+	return func(service *AgentService) error {
+		if clock == nil {
+			return fmt.Errorf("配置 Agent 业务时区失败：业务时钟不能为空")
+		}
+		service.location = clock.Location()
 		return nil
 	}
 }
@@ -134,6 +148,7 @@ func NewAgentService(client llm.Client, registry *agent.Registry, dispatcher *ag
 		registry:   registry,
 		dispatcher: dispatcher,
 		config:     config,
+		location:   time.UTC,
 	}
 	for _, option := range options {
 		if option == nil {

@@ -136,7 +136,7 @@ Agent 当前能力：
 
 - `AgentService.Run`：有限轮次执行模型调用，只读工具通过 `Dispatcher`，写提议通过应用层路由，不交给只读 Dispatcher。
 - `AgentService.ContinueConversation`：加载最近 20 条完整会话消息和活动澄清草稿，幂等保存用户消息，成功运行后持久化 Assistant、Tool Calls、Tool 结果与最终回复。
-- `propose_transaction`：模型只传业务 code 和金额字符串；后端解析当前用户分类与支付方式，应用默认值。缺金额时返回 `needs_clarification` 并保存 `conversation_drafts`，不创建 `pending_actions`；信息完整时只创建待确认动作，不写 `ledger_entries`。
+- `propose_transaction`：模型只传业务 code 和金额字符串；后端解析当前用户分类与支付方式，应用默认值。缺金额时返回 `needs_clarification` 并保存 `conversation_drafts`，不创建 `pending_actions`。日期处理区分三种情况：未提日期时默认当前业务时间；可确定换算时传带时区 RFC3339 `occurred_at`；提到“上周”“月底”等模糊日期时改传 `date_text`，后端保存歧义并追问具体日期，后续补充金额不会丢失该追问。信息完整时只创建待确认动作，不写 `ledger_entries`。
 - 多轮追问可跨请求、跨进程恢复：用户补充金额后合并已有草稿，字段完整时在一个事务中完成草稿并创建唯一待确认动作。
 - 当前仅提供服务层会话入口，尚未新增公开聊天 HTTP API 或手机聊天页面。
 

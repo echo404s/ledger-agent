@@ -25,23 +25,26 @@ type TransactionProposalArguments struct {
 	CategoryCode      string `json:"category_code,omitempty"`
 	PaymentMethodCode string `json:"payment_method_code,omitempty"`
 	OccurredAt        string `json:"occurred_at,omitempty"`
+	DateText          string `json:"date_text,omitempty"`
 	Note              string `json:"note,omitempty"`
 }
 
 // NormalizedTransactionProposal 保存已解析或默认补全的交易字段。
 // AmountMinor 为零表示金额仍缺失；正式待确认时该字段必须为正整数分。
 type NormalizedTransactionProposal struct {
-	EntryType         EntryType `json:"entry_type"`
-	AmountMinor       int64     `json:"amount_minor,omitempty"`
-	Currency          string    `json:"currency"`
-	CategoryID        string    `json:"category_id,omitempty"`
-	CategoryCode      string    `json:"category_code,omitempty"`
-	CategoryName      string    `json:"category_name,omitempty"`
-	PaymentMethodID   string    `json:"payment_method_id,omitempty"`
-	PaymentMethodCode string    `json:"payment_method_code,omitempty"`
-	PaymentMethodName string    `json:"payment_method_name,omitempty"`
-	OccurredAt        time.Time `json:"occurred_at,omitempty"`
-	Note              string    `json:"note,omitempty"`
+	EntryType              EntryType `json:"entry_type"`
+	AmountMinor            int64     `json:"amount_minor,omitempty"`
+	Currency               string    `json:"currency"`
+	CategoryID             string    `json:"category_id,omitempty"`
+	CategoryCode           string    `json:"category_code,omitempty"`
+	CategoryName           string    `json:"category_name,omitempty"`
+	PaymentMethodID        string    `json:"payment_method_id,omitempty"`
+	PaymentMethodCode      string    `json:"payment_method_code,omitempty"`
+	PaymentMethodName      string    `json:"payment_method_name,omitempty"`
+	OccurredAt             time.Time `json:"occurred_at,omitempty"`
+	DateText               string    `json:"date_text,omitempty"`
+	DateNeedsClarification bool      `json:"date_needs_clarification,omitempty"`
+	Note                   string    `json:"note,omitempty"`
 }
 
 // EntryDraft 将已完整的提议转换为账本领域使用的交易草稿。

@@ -76,7 +76,7 @@ func (s *AgentService) ContinueConversation(ctx context.Context, input AgentConv
 	history := make([]llm.Message, 0, len(stored)+1)
 	history = append(history, llm.Message{
 		Role:    llm.RoleSystem,
-		Content: agentSystemPrompt(now, activeDraft),
+		Content: agentSystemPrompt(now, activeDraft, s.location),
 	})
 	for _, message := range stored {
 		history = append(history, llmMessageFromConversation(message))
@@ -186,14 +186,25 @@ func proposalToolError(callID string, code agent.ToolErrorCode, message string) 
 	return agent.ToolResult{ToolCallID: callID, Content: string(content), IsError: true, ErrorCode: code}
 }
 
-func agentSystemPrompt(now time.Time, draft *domain.ConversationDraft) string {
+func agentSystemPrompt(now time.Time, draft *domain.ConversationDraft, location *time.Location) string {
+	if location == nil {
+		location = time.UTC
+	}
+	localNow := now.In(location)
 	var builder strings.Builder
 	builder.WriteString("你是个人收支记账助手。只有当用户明确要记录一笔收入或支出时才调用 propose_transaction。")
 	builder.WriteString("金额必须来自用户原话，缺少金额时不要猜测；可以省略 amount 调用工具以获得追问结果。")
+	builder.WriteString("交易日期规则：能明确换算成具体自然日时，occurred_at 使用带时区的 RFC3339 时间并省略 date_text；")
+	builder.WriteString("用户只说“上周”“月底”“前几天”等无法确定具体日期的表达时，不要猜测或填写 occurred_at，应把原话放入 date_text；")
+	builder.WriteString("用户完全没提日期时，occurred_at 与 date_text 都省略，由后端按业务时区使用当前时间。")
 	builder.WriteString("工具返回 needs_clarification 时，向用户提出其中的问题，不要声称已入账。")
 	builder.WriteString("工具返回 pending_confirmation 时，告知用户已生成待确认草稿并请其确认，绝不能声称已经入账。")
-	builder.WriteString("不要编造分类、支付方式、时间或备注。当前时间：")
-	builder.WriteString(now.Format(time.RFC3339))
+	builder.WriteString("不要编造分类、支付方式、时间或备注。当前业务时区：")
+	builder.WriteString(location.String())
+	builder.WriteString("；当前业务时间：")
+	builder.WriteString(localNow.Format(time.RFC3339))
+	builder.WriteString("，星期")
+	builder.WriteString(chineseWeekday(localNow.Weekday()))
 	if draft != nil {
 		payload, _ := json.Marshal(draft.Payload)
 		builder.WriteString("。当前有未完成的交易草稿，已知字段：")
@@ -203,6 +214,10 @@ func agentSystemPrompt(now time.Time, draft *domain.ConversationDraft) string {
 		builder.WriteString("。用户补充信息后，再次调用 propose_transaction，只传本轮新增或修改的字段即可。")
 	}
 	return builder.String()
+}
+
+func chineseWeekday(weekday time.Weekday) string {
+	return [...]string{"日", "一", "二", "三", "四", "五", "六"}[weekday]
 }
 
 func conversationHistoryContains(messages []domain.ConversationMessage, messageID string) bool {
