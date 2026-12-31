@@ -15,6 +15,7 @@ const (
 	defaultAgentMaxTurns            = 6
 	defaultAgentMaxToolCallsPerTurn = 4
 	defaultAgentMaxTotalToolCalls   = 8
+	defaultAgentContextMessageLimit = 20
 )
 
 var (
@@ -71,8 +72,10 @@ const (
 
 // AgentRunInput 是启动一次 Agent Loop 所需的输入消息与首轮工具选择策略。
 type AgentRunInput struct {
-	Messages   []llm.Message
-	ToolChoice string
+	UserID         string
+	ConversationID string
+	Messages       []llm.Message
+	ToolChoice     string
 }
 
 // AgentRunResult 保存最终回答或失败前的部分执行轨迹。
@@ -86,14 +89,34 @@ type AgentRunResult struct {
 
 // AgentService 编排有限轮次模型调用和只读工具执行。
 type AgentService struct {
-	client     llm.Client
-	registry   *agent.Registry
-	dispatcher *agent.Dispatcher
-	config     AgentConfig
+	client        llm.Client
+	registry      *agent.Registry
+	dispatcher    *agent.Dispatcher
+	config        AgentConfig
+	proposals     *TransactionProposalService
+	conversations AgentConversationRepository
+}
+
+// AgentOption 为 AgentService 注入可选的写提议与会话能力。
+type AgentOption func(*AgentService) error
+
+// WithProposalSupport 启用 propose_transaction 路由和持久化会话入口。
+func WithProposalSupport(proposals *TransactionProposalService, conversations AgentConversationRepository) AgentOption {
+	return func(service *AgentService) error {
+		if proposals == nil {
+			return fmt.Errorf("启用写提议支持失败：交易提议服务不能为空")
+		}
+		if conversations == nil {
+			return fmt.Errorf("启用写提议支持失败：会话仓库不能为空")
+		}
+		service.proposals = proposals
+		service.conversations = conversations
+		return nil
+	}
 }
 
 // NewAgentService 校验依赖与配置并构造 Agent 服务。
-func NewAgentService(client llm.Client, registry *agent.Registry, dispatcher *agent.Dispatcher, config AgentConfig) (*AgentService, error) {
+func NewAgentService(client llm.Client, registry *agent.Registry, dispatcher *agent.Dispatcher, config AgentConfig, options ...AgentOption) (*AgentService, error) {
 	if client == nil {
 		return nil, fmt.Errorf("创建 AgentService 失败：模型客户端不能为空")
 	}
@@ -106,12 +129,21 @@ func NewAgentService(client llm.Client, registry *agent.Registry, dispatcher *ag
 	if err := config.Validate(); err != nil {
 		return nil, err
 	}
-	return &AgentService{
+	instance := &AgentService{
 		client:     client,
 		registry:   registry,
 		dispatcher: dispatcher,
 		config:     config,
-	}, nil
+	}
+	for _, option := range options {
+		if option == nil {
+			continue
+		}
+		if err := option(instance); err != nil {
+			return nil, err
+		}
+	}
+	return instance, nil
 }
 
 // Run 执行有限轮次 Agent Loop。
@@ -178,7 +210,7 @@ func (s *AgentService) Run(ctx context.Context, input AgentRunInput) (AgentRunRe
 			return result, fmt.Errorf("%w：本轮调用后总数将超过上限 %d", ErrToolCallLimitExceeded, s.config.MaxTotalToolCalls)
 		}
 
-		toolResults := s.dispatcher.DispatchAll(ctx, assistant.ToolCalls)
+		toolResults := s.dispatchToolCalls(ctx, input.UserID, input.ConversationID, assistant.ToolCalls)
 		for index, toolResult := range toolResults {
 			history = append(history, llm.Message{
 				Role:       llm.RoleTool,
