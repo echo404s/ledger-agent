@@ -18,6 +18,10 @@ const (
 	ToolErrorExecution      ToolErrorCode = "tool_execution_failed"
 	ToolErrorResultTooLarge ToolErrorCode = "tool_result_too_large"
 	ToolErrorInvalidJSON    ToolErrorCode = "tool_result_invalid_json"
+	// ToolErrorProposalRejected 表示写提议被业务规则拒绝，例如已有待确认动作。
+	ToolErrorProposalRejected ToolErrorCode = "proposal_rejected"
+	// ToolErrorProposalUnavailable 表示写提议处理器或运行上下文尚未接入。
+	ToolErrorProposalUnavailable ToolErrorCode = "proposal_unavailable"
 )
 
 var (

@@ -63,13 +63,12 @@ func run(configPath string) error {
 	}
 	logger.Info("model client initialized", "provider", cfg.LLM.Provider, "model", cfg.LLM.Model)
 	toolRegistry := agent.NewRegistry()
+	if err := toolRegistry.Register(agent.NewProposeTransactionTool()); err != nil {
+		return fmt.Errorf("register propose_transaction tool: %w", err)
+	}
 	toolDispatcher, err := agent.NewDispatcher(toolRegistry, agent.DefaultDispatcherConfig())
 	if err != nil {
 		return fmt.Errorf("create tool dispatcher: %w", err)
-	}
-	agentService, err := service.NewAgentService(modelClient, toolRegistry, toolDispatcher, service.DefaultAgentConfig())
-	if err != nil {
-		return fmt.Errorf("create agent service: %w", err)
 	}
 
 	if cfg.Environment == "production" {
@@ -94,6 +93,25 @@ func run(configPath string) error {
 		return fmt.Errorf("run database migrations: %w", err)
 	}
 	logger.Info("database migrations ready", "schema_version", schemaVersion)
+
+	proposalNormalizer, err := service.NewTransactionProposalNormalizer(clock)
+	if err != nil {
+		return fmt.Errorf("create transaction proposal normalizer: %w", err)
+	}
+	proposalService, err := service.NewTransactionProposalService(postgres, proposalNormalizer, 24*time.Hour, 24*time.Hour)
+	if err != nil {
+		return fmt.Errorf("create transaction proposal service: %w", err)
+	}
+	agentService, err := service.NewAgentService(
+		modelClient,
+		toolRegistry,
+		toolDispatcher,
+		service.DefaultAgentConfig(),
+		service.WithProposalSupport(proposalService, postgres),
+	)
+	if err != nil {
+		return fmt.Errorf("create agent service: %w", err)
+	}
 
 	services := &application{
 		healthService: service.NewHealthService(postgres, cfg.Database.HealthTimeout),

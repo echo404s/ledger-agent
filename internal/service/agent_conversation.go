@@ -1,0 +1,254 @@
+package service
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/echo404/ledger-agent/internal/agent"
+	"github.com/echo404/ledger-agent/internal/domain"
+	"github.com/echo404/ledger-agent/internal/llm"
+)
+
+// AgentConversationRepository 是持久化会话入口所需的读写能力。
+type AgentConversationRepository interface {
+	AppendConversationMessage(ctx context.Context, userID string, message domain.ConversationMessage) (domain.ConversationMessage, error)
+	ListRecentConversationMessages(ctx context.Context, userID, conversationID string, limit int) ([]domain.ConversationMessage, error)
+	GetActiveDraft(ctx context.Context, userID, conversationID string, now time.Time) (*domain.ConversationDraft, error)
+}
+
+// AgentConversationInput 是继续一段持久化会话所需的最小输入。
+type AgentConversationInput struct {
+	UserID          string
+	ConversationID  string
+	ClientMessageID string
+	UserMessage     string
+}
+
+// ContinueConversation 加载会话上下文和澄清草稿，保存用户消息并运行 Agent Loop。
+// 只有成功完成的运行才会持久化生成的 Assistant 与 Tool 消息，避免保留不完整工具组。
+func (s *AgentService) ContinueConversation(ctx context.Context, input AgentConversationInput) (AgentRunResult, error) {
+	if s.conversations == nil || s.proposals == nil {
+		return AgentRunResult{}, fmt.Errorf("继续会话失败：未启用写提议与会话上下文支持")
+	}
+	if !validUUID(input.UserID) || !validUUID(input.ConversationID) {
+		return AgentRunResult{}, fmt.Errorf("%w：user_id 和 conversation_id 必须是 UUID", domain.ErrInvalidInput)
+	}
+	if input.ClientMessageID != "" && !validUUID(input.ClientMessageID) {
+		return AgentRunResult{}, fmt.Errorf("%w：client_message_id 必须是 UUID", domain.ErrInvalidInput)
+	}
+	input.UserMessage = strings.TrimSpace(input.UserMessage)
+	if input.UserMessage == "" {
+		return AgentRunResult{}, fmt.Errorf("%w：用户消息不能为空", domain.ErrInvalidInput)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	now := time.Now().UTC()
+
+	stored, err := s.conversations.ListRecentConversationMessages(
+		ctx, input.UserID, input.ConversationID, defaultAgentContextMessageLimit,
+	)
+	if err != nil {
+		return AgentRunResult{}, err
+	}
+	activeDraft, err := s.conversations.GetActiveDraft(ctx, input.UserID, input.ConversationID, now)
+	if err != nil {
+		return AgentRunResult{}, err
+	}
+	savedUser, err := s.conversations.AppendConversationMessage(ctx, input.UserID, domain.ConversationMessage{
+		ConversationID:  input.ConversationID,
+		ClientMessageID: input.ClientMessageID,
+		Role:            llm.RoleUser,
+		Content:         input.UserMessage,
+		CreatedAt:       now,
+	})
+	if err != nil {
+		return AgentRunResult{}, err
+	}
+	if !conversationHistoryContains(stored, savedUser.ID) {
+		stored = append(stored, savedUser)
+	}
+
+	history := make([]llm.Message, 0, len(stored)+1)
+	history = append(history, llm.Message{
+		Role:    llm.RoleSystem,
+		Content: agentSystemPrompt(now, activeDraft),
+	})
+	for _, message := range stored {
+		history = append(history, llmMessageFromConversation(message))
+	}
+	runInput := AgentRunInput{
+		UserID:         input.UserID,
+		ConversationID: input.ConversationID,
+		Messages:       history,
+	}
+	runtimeMessages := cloneAgentMessages(history)
+	result, runErr := s.Run(ctx, runInput)
+	if runErr != nil {
+		return result, runErr
+	}
+	if len(result.Messages) < len(runtimeMessages) {
+		return result, fmt.Errorf("持久化会话失败：运行结果缺少初始上下文")
+	}
+	for _, generated := range result.Messages[len(runtimeMessages):] {
+		if generated.Role != llm.RoleAssistant && generated.Role != llm.RoleTool {
+			continue
+		}
+		conversationMessage, err := conversationMessageFromLLM(input.ConversationID, generated)
+		if err != nil {
+			return result, err
+		}
+		if _, err := s.conversations.AppendConversationMessage(ctx, input.UserID, conversationMessage); err != nil {
+			return result, err
+		}
+	}
+	return result, nil
+}
+
+// dispatchToolCalls 按工具访问模式路由只读调用与写提议调用。
+func (s *AgentService) dispatchToolCalls(ctx context.Context, userID, conversationID string, calls []llm.ToolCall) []agent.ToolResult {
+	results := make([]agent.ToolResult, len(calls))
+	for index, call := range calls {
+		registered, exists := s.registry.Lookup(call.Name)
+		if exists && registered.AccessMode() == agent.AccessWriteProposal {
+			results[index] = s.dispatchWriteProposal(ctx, userID, conversationID, call, registered)
+			continue
+		}
+		results[index] = s.dispatcher.Dispatch(ctx, call)
+	}
+	return results
+}
+
+func (s *AgentService) dispatchWriteProposal(
+	ctx context.Context,
+	userID string,
+	conversationID string,
+	call llm.ToolCall,
+	registered agent.RegisteredTool,
+) agent.ToolResult {
+	if call.Name != agent.ToolNameProposeTransaction {
+		return proposalToolError(call.ID, agent.ToolErrorNotAllowed, "不支持自动执行该写提议工具")
+	}
+	if s.proposals == nil || !validUUID(userID) || !validUUID(conversationID) {
+		return proposalToolError(call.ID, agent.ToolErrorProposalUnavailable, "当前运行缺少写提议处理上下文")
+	}
+	if err := registered.Schema().Validate(call.Arguments); err != nil {
+		return proposalToolError(call.ID, agent.ToolErrorInvalidArgs, err.Error())
+	}
+	var args domain.TransactionProposalArguments
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		return proposalToolError(call.ID, agent.ToolErrorInvalidArgs, "交易提议参数无法解析")
+	}
+	result, err := s.proposals.Propose(ctx, userID, conversationID, args)
+	if err != nil {
+		code := agent.ToolErrorExecution
+		message := "交易提议处理失败"
+		if errors.Is(err, domain.ErrActionAlreadyPending) ||
+			errors.Is(err, domain.ErrConversationDraftExpired) ||
+			errors.Is(err, domain.ErrConversationDraftNotFound) ||
+			errors.Is(err, domain.ErrConversationNotFound) ||
+			errors.Is(err, domain.ErrReferenceNotFound) ||
+			errors.Is(err, domain.ErrInvalidInput) {
+			code = agent.ToolErrorProposalRejected
+			message = err.Error()
+		}
+		return proposalToolError(call.ID, code, message)
+	}
+	content, err := json.Marshal(result)
+	if err != nil {
+		return proposalToolError(call.ID, agent.ToolErrorExecution, "交易提议结果编码失败")
+	}
+	return agent.ToolResult{ToolCallID: call.ID, Content: string(content)}
+}
+
+type proposalErrorEnvelope struct {
+	OK    bool                 `json:"ok"`
+	Error proposalErrorPayload `json:"error"`
+}
+
+type proposalErrorPayload struct {
+	Code    agent.ToolErrorCode `json:"code"`
+	Message string              `json:"message"`
+}
+
+func proposalToolError(callID string, code agent.ToolErrorCode, message string) agent.ToolResult {
+	content, err := json.Marshal(proposalErrorEnvelope{
+		OK:    false,
+		Error: proposalErrorPayload{Code: code, Message: message},
+	})
+	if err != nil {
+		content = []byte(`{"ok":false,"error":{"code":"proposal_execution_failed","message":"交易提议结果编码失败"}}`)
+	}
+	return agent.ToolResult{ToolCallID: callID, Content: string(content), IsError: true, ErrorCode: code}
+}
+
+func agentSystemPrompt(now time.Time, draft *domain.ConversationDraft) string {
+	var builder strings.Builder
+	builder.WriteString("你是个人收支记账助手。只有当用户明确要记录一笔收入或支出时才调用 propose_transaction。")
+	builder.WriteString("金额必须来自用户原话，缺少金额时不要猜测；可以省略 amount 调用工具以获得追问结果。")
+	builder.WriteString("工具返回 needs_clarification 时，向用户提出其中的问题，不要声称已入账。")
+	builder.WriteString("工具返回 pending_confirmation 时，告知用户已生成待确认草稿并请其确认，绝不能声称已经入账。")
+	builder.WriteString("不要编造分类、支付方式、时间或备注。当前时间：")
+	builder.WriteString(now.Format(time.RFC3339))
+	if draft != nil {
+		payload, _ := json.Marshal(draft.Payload)
+		builder.WriteString("。当前有未完成的交易草稿，已知字段：")
+		builder.Write(payload)
+		builder.WriteString("；缺失字段：")
+		builder.WriteString(strings.Join(draft.MissingFields, ","))
+		builder.WriteString("。用户补充信息后，再次调用 propose_transaction，只传本轮新增或修改的字段即可。")
+	}
+	return builder.String()
+}
+
+func conversationHistoryContains(messages []domain.ConversationMessage, messageID string) bool {
+	for _, message := range messages {
+		if message.ID == messageID {
+			return true
+		}
+	}
+	return false
+}
+
+func llmMessageFromConversation(message domain.ConversationMessage) llm.Message {
+	converted := llm.Message{Role: message.Role, Content: message.Content, ToolCallID: message.ToolCallID}
+	if len(message.ToolCalls) > 0 {
+		converted.ToolCalls = make([]llm.ToolCall, len(message.ToolCalls))
+		for index, call := range message.ToolCalls {
+			converted.ToolCalls[index] = llm.ToolCall{
+				ID:        call.ID,
+				Name:      call.Name,
+				Arguments: append(json.RawMessage(nil), call.Arguments...),
+			}
+		}
+	}
+	return converted
+}
+
+func conversationMessageFromLLM(conversationID string, message llm.Message) (domain.ConversationMessage, error) {
+	converted := domain.ConversationMessage{
+		ConversationID: conversationID,
+		Role:           message.Role,
+		Content:        message.Content,
+		ToolCallID:     message.ToolCallID,
+		CreatedAt:      time.Now().UTC(),
+	}
+	if len(message.ToolCalls) > 0 {
+		converted.ToolCalls = make([]domain.ConversationToolCall, len(message.ToolCalls))
+		for index, call := range message.ToolCalls {
+			converted.ToolCalls[index] = domain.ConversationToolCall{
+				ID:        call.ID,
+				Name:      call.Name,
+				Arguments: append(json.RawMessage(nil), call.Arguments...),
+			}
+		}
+	}
+	if converted.Role != llm.RoleAssistant && converted.Role != llm.RoleTool {
+		return domain.ConversationMessage{}, fmt.Errorf("持久化会话失败：不支持生成角色 %q", converted.Role)
+	}
+	return converted, nil
+}

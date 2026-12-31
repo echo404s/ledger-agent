@@ -78,3 +78,18 @@ type TransactionProposalDecision struct {
 	Question        string                        `json:"question,omitempty"`
 	Summary         string                        `json:"summary,omitempty"`
 }
+
+// TransactionProposalResult 是写提议工具返回给模型的结构化结果。
+// 缺字段时不会包含 ActionID；字段完整时只创建待确认动作，仍不代表已经入账。
+type TransactionProposalResult struct {
+	OK                       bool                          `json:"ok"`
+	Status                   ProposalStatus                `json:"status"`
+	ActionID                 string                        `json:"action_id,omitempty"`
+	Draft                    NormalizedTransactionProposal `json:"draft"`
+	MissingFields            []string                      `json:"missing_fields,omitempty"`
+	InvalidFields            []ProposalFieldIssue          `json:"invalid_fields,omitempty"`
+	DefaultsApplied          []string                      `json:"defaults_applied,omitempty"`
+	Question                 string                        `json:"question,omitempty"`
+	Summary                  string                        `json:"summary,omitempty"`
+	RequiresUserConfirmation bool                          `json:"requires_user_confirmation"`
+}

@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：登录会话、手机手动录入页面和独立测试环境部署已经完成。不连接任何模型即可在手机完成登录、手动新增、确认、查账、删除冲正、修改更正与周期报表。
+> 当前进度：手动记账版本已经稳定，并已接入模型客户端、只读工具调度、有限轮次 Agent Loop、`propose_transaction` 写提议、默认值、缺字段追问、会话消息与澄清草稿持久化。模型提议只会生成待确认动作，不会直接入账；手机聊天入口尚未开放，现有手机手动记账不受模型影响。
 
 ## 一条命令启动
 
@@ -130,7 +130,15 @@ llm:
 
 开发、测试、生产和 Compose 模板默认使用 `provider: deepseek`，其中的 `REPLACE_WITH_DEEPSEEK_API_KEY` 必须在调用真实模型前替换。需要完全离线开发时可显式改为 `provider: fake` 并清空 `api_key`；生产环境仍禁止 fake。配置加载阶段会拒绝未知 provider、非正数 `request_timeout`、越界 `max_response_bytes`、缺少 Key 或 URL 非法的 DeepSeek 配置，以及生产环境使用 `fake` 的组合。
 
-应用组合根 `cmd/server/main.go` 通过 `newModelClient` 根据 `llm.provider` 构造 `deepseek.Client` 或 `fake.Client`，再以 `llm.Client` 接口注入 `service.AgentService`。当前阶段 AgentService 仅持有该客户端，尚未暴露对话接口或执行 Agent Loop；未获得真实 API Key 时不影响登录、手动记账、查账和更正。
+应用组合根 `cmd/server/main.go` 通过 `newModelClient` 根据 `llm.provider` 构造 `deepseek.Client` 或 `fake.Client`，再以 `llm.Client` 接口注入 `service.AgentService`。组合根同时注册 `propose_transaction`，构造交易提议归一化服务、持久化提议服务与只读工具调度器，并通过 `WithProposalSupport` 注入 AgentService。未获得真实 API Key 时不影响登录、手动记账、查账和更正。
+
+Agent 当前能力：
+
+- `AgentService.Run`：有限轮次执行模型调用，只读工具通过 `Dispatcher`，写提议通过应用层路由，不交给只读 Dispatcher。
+- `AgentService.ContinueConversation`：加载最近 20 条完整会话消息和活动澄清草稿，幂等保存用户消息，成功运行后持久化 Assistant、Tool Calls、Tool 结果与最终回复。
+- `propose_transaction`：模型只传业务 code 和金额字符串；后端解析当前用户分类与支付方式，应用默认值。缺金额时返回 `needs_clarification` 并保存 `conversation_drafts`，不创建 `pending_actions`；信息完整时只创建待确认动作，不写 `ledger_entries`。
+- 多轮追问可跨请求、跨进程恢复：用户补充金额后合并已有草稿，字段完整时在一个事务中完成草稿并创建唯一待确认动作。
+- 当前仅提供服务层会话入口，尚未新增公开聊天 HTTP API 或手机聊天页面。
 
 ## 手机页面与独立测试环境
 
@@ -169,6 +177,8 @@ docker compose -f compose.test.yaml exec app /usr/local/bin/ledger-bootstrap \
 - `conversations`、`messages`、`pending_actions`：保存会话、消息与待确认动作；同一会话通过部分唯一索引限制最多一个 pending 动作。
 
 `000002_enforce_ledger_immutability.up.sql` 在 `ledger_entries` 上增加数据库触发器，拒绝对已入账流水执行 `UPDATE`、`DELETE` 或 `TRUNCATE`。更正必须新增冲正流水，不能覆盖原记录；对应 down 迁移移除两个触发器和触发器函数。
+
+`000003_create_user_sessions.up.sql` 新增服务端登录会话表。`000004_agent_conversation_context.up.sql` 为 `messages` 增加 `tool_calls`、`tool_call_id` 和 `sequence`，并新增保存缺字段交易的 `conversation_drafts` 表。`000005_remove_conversation_context_foreign_keys.up.sql` 移除本次会话上下文表涉及的 3 个数据库外键；消息和草稿的会话存在性、用户归属改为在写事务中锁定会话并校验，避免依赖数据库外键。
 
 每个迁移必须同时提供 `.up.sql` 和 `.down.sql`；缺少任一文件时应用拒绝启动。迁移校验和只基于 up SQL，已应用的 up 迁移不可修改。
 
