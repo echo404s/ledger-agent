@@ -26,6 +26,21 @@
         <button id="logout-btn" class="ghost" type="button">退出</button>
       </header>
 
+      <section class="card agent-card">
+        <div class="section-head"><div><h2>智能记账</h2><p class="muted">用一句话描述，模型只会生成待确认草稿</p></div><span class="pill">AI 辅助</span></div>
+        <form id="agent-form" class="agent-form">
+          <label class="sr-only" for="agent-text">用一句话记账</label>
+          <textarea id="agent-text" rows="2" maxlength="1000" placeholder="例如：午饭牛肉面 28.50，微信付的" required></textarea>
+          <button id="agent-send-btn" class="primary" type="submit">智能识别</button>
+        </form>
+        <div id="agent-reply" class="agent-reply" role="status" aria-live="polite" hidden></div>
+        <div id="agent-fallback" class="agent-fallback" role="alert" hidden>
+          <strong id="agent-fallback-title">智能理解暂时不可用</strong>
+          <p id="agent-fallback-message" class="muted"></p>
+          <div class="actions"><button id="agent-retry-btn" class="ghost" type="button">重试智能理解</button><button id="agent-manual-btn" class="primary" type="button">改用手动记账</button></div>
+        </div>
+      </section>
+
       <section class="card">
         <div class="section-head"><div><h2 id="form-title">手动记一笔</h2><p id="form-hint" class="muted">输入后先生成草稿，确认后才入账</p></div></div>
         <form id="entry-form" class="entry-grid">

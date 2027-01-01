@@ -126,7 +126,8 @@ func run(configPath string) error {
 		CookieSecure:   cfg.Auth.CookieSecure,
 		CookieSameSite: cfg.Auth.CookieSameSite,
 	})
-	httpRouter := router.New(router.Dependencies{Health: healthHandler, Ledger: ledgerHandler, Auth: authHandler})
+	agentHandler := handler.NewAgentHandler(services.agentService, logger)
+	httpRouter := router.New(router.Dependencies{Health: healthHandler, Ledger: ledgerHandler, Auth: authHandler, Agent: agentHandler})
 	server := &http.Server{
 		Addr:              cfg.HTTP.Addr,
 		Handler:           httpRouter,

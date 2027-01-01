@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：手动记账版本已经稳定，并已接入模型客户端、只读工具调度、有限轮次 Agent Loop、`propose_transaction` 写提议、默认值、缺字段追问、会话消息与澄清草稿持久化。模型提议只会生成待确认动作，不会直接入账；手机聊天入口尚未开放，现有手机手动记账不受模型影响。
+> 当前进度：手机端已接入智能记账输入与模型故障手动兜底。模型客户端、只读工具调度、有限轮次 Agent Loop、`propose_transaction` 写提议、默认值、缺字段追问、会话消息与澄清草稿持久化均已接通；模型只生成待确认草稿，不会直接入账，模型不可用时仍可手动记账并确认或取消已有草稿。
 
 ## 一条命令启动
 
@@ -267,6 +267,13 @@ make test-ledger
 - `POST /api/v1/entries/:id/correct`：请求体包含 `conversation_id`、`entry_type`、`amount`、`category_id`、`payment_method_id`、`occurred_at`、`note`，创建“修改”待确认动作。确认时在同一个事务中锁定原流水、检查未冲正，更新动作状态并插入两条流水：`entry_no = 1` 的全额冲正与 `entry_no = 2` 的新值。任一插入失败，动作状态和已写流水全部回滚。
 - `GET /api/v1/entries`：查询当前用户的不可变流水。参数支持 `start`/`end`（RFC3339，半开区间）、`category_id`、`payment_method_id`、`entry_type`（可逗号分隔）、`limit`（默认 50，最大 200）和 `offset`。
 - `GET /api/v1/reports/categories`：当前用户报表。参数 `period`（`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`）及可选 `reference`（RFC3339，缺省当前时间）。
+
+### 智能记账与模型故障降级
+
+- `POST /api/v1/agent/messages`：请求体为 `{"conversation_id":"会话 UUID","text":"午饭牛肉面28.5，微信付的","client_message_id":"可选 UUID"}`。接口从会话 Cookie 取得当前用户，调用已有 `AgentService.ContinueConversation`，返回 `reply`、`stop_reason`、`turns`、`tool_call_count`。成功产生草稿后，手机页面通过 `GET /actions/pending` 恢复统一动作卡，不在 Agent 响应中暴露内部工具载荷。
+- 模型错误在 Handler 层统一映射：超时 `50001`、限流 `50002`、网络/上游服务/鉴权配置 `50003`、非法响应 `50004`、Agent 编排失败 `50005`、请求取消 `50006`。日志记录 Kind、Provider、HTTP 状态、RequestID、RetryAfter 和耗时，不向页面返回 API Key、原始请求或上游完整错误体。
+- 模型失败时，页面保留自然语言原文并显示“智能理解暂时不可用”，提供“重试智能理解”和“改用手动记账”。手动记账会尽量把原话带入备注，但金额、分类和支付方式仍需用户确认。模型失败后页面调用 `GET /actions/pending` 恢复此前已经生成的草稿；确认、取消、手动新增、查账和报表完全不依赖模型进程。
+- 若账本服务本身不可达，页面提示“服务暂时不可用”，不会伪装成模型故障，也不会承诺内存中的草稿已经保存。
 
 冲正沿用原流水的发生时间，因此会抵消原所属月份。更正后的替换流水可以使用新的金额、分类、支付方式或时间，因而允许跨分类、跨月调整。已有冲正流水的原记录不能再次冲正或更正；冲正流水本身也不能作为更正目标。
 
