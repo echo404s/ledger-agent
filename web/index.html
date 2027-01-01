@@ -40,9 +40,17 @@
       </section>
 
       <section id="pending-section" class="card pending" hidden>
-        <div class="section-head"><h2 id="pending-title">请确认</h2><span class="pill">待确认</span></div>
+        <div class="section-head"><h2 id="pending-title">请确认</h2><span id="pending-status" class="pill">待确认</span></div>
         <div id="pending-body" class="pending-body"></div>
-        <div class="actions"><button id="confirm-btn" class="primary" type="button">确认入账</button><button id="cancel-action-btn" class="ghost" type="button">取消</button></div>
+        <p id="pending-message" class="pending-message" role="status" aria-live="polite"></p>
+        <div class="actions"><button id="confirm-btn" class="primary" type="button">确认入账</button><button id="cancel-action-btn" class="ghost" type="button">取消</button><button id="recheck-btn" class="ghost" type="button" hidden>重新检查状态</button></div>
+      </section>
+
+      <section id="replace-section" class="card replace-card" hidden aria-live="polite">
+        <div class="section-head"><h2>替换待确认草稿？</h2><span class="pill">需要确认</span></div>
+        <p class="muted">当前会话已有一张未确认草稿，新内容不会自动覆盖它。</p>
+        <div id="replace-body" class="replace-body"></div>
+        <div class="actions"><button id="replace-confirm-btn" class="primary" type="button">用本次内容替换旧草稿</button><button id="replace-keep-btn" class="ghost" type="button">保留旧草稿</button></div>
       </section>
 
       <section class="card">

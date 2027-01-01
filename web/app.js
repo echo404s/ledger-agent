@@ -1,8 +1,13 @@
 (() => {
   'use strict';
   const $ = (id) => document.getElementById(id);
-  const state = { user: null, meta: null, entries: [], pending: null, pendingKind: '', editing: null, reportPeriod: 'this_month' };
   const loginView = $('login-view'), appView = $('app-view'), toast = $('toast');
+  const state = {
+    user: null, meta: null, entries: [], reportPeriod: 'this_month', editing: null,
+    formBusy: false, pending: null, pendingBusy: null, pendingUnknown: false,
+    pendingMessage: '', pendingError: false, replaceCandidate: null, replaceBusy: false
+  };
+  const statusLabels = { pending: '待确认', confirmed: '已确认', cancelled: '已取消', expired: '已过期', superseded: '已被替代', unknown: '状态未知' };
 
   async function api(path, options = {}) {
     const opts = { credentials: 'same-origin', ...options };
@@ -10,17 +15,22 @@
       opts.headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
       opts.body = JSON.stringify(opts.body);
     }
-    const response = await fetch(path, opts);
+    let response;
+    try { response = await fetch(path, opts); } catch (_) {
+      throw { code: 'NETWORK', network: true, message: '网络异常，请检查连接后重试' };
+    }
     let payload;
-    try { payload = await response.json(); } catch (_) { throw { code: 99999, message: '服务响应格式错误' }; }
-    if (!response.ok && payload.code === undefined) throw { code: 99999, message: '服务暂时不可用' };
+    try { payload = await response.json(); } catch (_) {
+      throw { code: 99999, network: !response.ok, message: '服务响应格式错误或暂时不可用' };
+    }
+    if (!response.ok && payload.code === undefined) throw { code: 99999, network: true, message: '服务暂时不可用' };
     if (payload.code !== 0) throw { code: payload.code, message: payload.message || '请求失败' };
     return payload.data;
   }
 
   function notice(message) {
     toast.textContent = message; toast.hidden = false;
-    clearTimeout(notice.timer); notice.timer = setTimeout(() => { toast.hidden = true; }, 2400);
+    clearTimeout(notice.timer); notice.timer = setTimeout(() => { toast.hidden = true; }, 2600);
   }
   function esc(value) {
     return String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -40,8 +50,19 @@
   function formatTime(value) {
     return new Date(value).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   }
+  function categoryName(id) { return state.meta?.categories.find((item) => item.id === id)?.name || '未知分类'; }
+  function paymentName(id) { return state.meta?.payment_methods.find((item) => item.id === id)?.name || '未知方式'; }
+  function entryTypeName(type) { return type === 'income' ? '收入' : type === 'reversal' ? '冲正' : '支出'; }
+  function parsePayload(action) {
+    let payload = action?.payload || {};
+    if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (_) { payload = {}; } }
+    return payload;
+  }
+
   function showLogin() {
-    state.user = null; appView.hidden = true; loginView.hidden = false; $('login-password').value = '';
+    state.user = null; state.meta = null; state.entries = []; state.pending = null; state.replaceCandidate = null;
+    appView.hidden = true; loginView.hidden = false; $('login-password').value = '';
+    $('pending-section').hidden = true; $('replace-section').hidden = true;
   }
   async function showApp() {
     loginView.hidden = true; appView.hidden = false;
@@ -58,13 +79,14 @@
   });
   $('logout-btn').addEventListener('click', async () => {
     try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch (_) {}
-    state.meta = null; state.entries = []; showLogin();
+    showLogin();
   });
 
   async function loadAll() {
     try {
-      const [meta] = await Promise.all([api('/api/v1/meta'), loadReport()]);
-      state.meta = meta; fillSelects(); await loadEntries();
+      state.meta = await api('/api/v1/meta'); fillSelects(); resetForm();
+      await Promise.all([loadEntries(), loadReport()]);
+      await loadPendingAction(true);
     } catch (err) { handleError(err); }
   }
   function fillSelects() {
@@ -86,61 +108,226 @@
   }
   $('entry-type').addEventListener('change', filterCategories);
   $('report-period').addEventListener('change', async () => { state.reportPeriod = $('report-period').value; await loadReport(); });
-  $('refresh-btn').addEventListener('click', async () => { await Promise.all([loadEntries(), loadReport()]); notice('已刷新'); });
+  $('refresh-btn').addEventListener('click', async () => {
+    await Promise.all([loadEntries(), loadReport()]); await loadPendingAction(true); notice('已刷新');
+  });
 
   function resetForm() {
-    state.editing = null; $('entry-form').reset(); $('entry-time').value = localInputTime();
+    state.editing = null; state.formBusy = false; $('entry-form').reset(); $('entry-time').value = localInputTime();
     $('form-title').textContent = '手动记一笔'; $('form-hint').textContent = '输入后先生成草稿，确认后才入账';
-    $('entry-submit').textContent = '生成记账草稿'; $('cancel-edit').hidden = true; filterCategories();
-    const preferred = state.meta.payment_methods.find((p) => p.default)?.id; if (preferred) $('entry-payment').value = preferred;
+    $('entry-submit').textContent = '生成记账草稿'; $('entry-submit').disabled = false; $('cancel-edit').hidden = true;
+    filterCategories();
+    const preferred = state.meta?.payment_methods.find((p) => p.default)?.id; if (preferred) $('entry-payment').value = preferred;
   }
   $('cancel-edit').addEventListener('click', resetForm);
 
+  function formButtonBusy(busy) {
+    state.formBusy = busy; const button = $('entry-submit'); button.disabled = busy;
+    if (busy) button.textContent = state.editing ? '生成更正草稿中…' : '生成记账草稿中…';
+    else button.textContent = state.editing ? '生成更正草稿' : '生成记账草稿';
+  }
   $('entry-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
+    event.preventDefault(); if (state.formBusy) return;
     const occurred = new Date($('entry-time').value);
     if (Number.isNaN(occurred.getTime())) { notice('请选择有效的发生时间'); return; }
     const body = {
-      conversation_id: state.meta.conversation_id,
-      entry_type: $('entry-type').value,
-      amount: $('entry-amount').value.trim(),
-      category_id: $('entry-category').value,
-      payment_method_id: $('entry-payment').value,
-      occurred_at: occurred.toISOString(),
-      note: $('entry-note').value.trim()
+      conversation_id: state.meta.conversation_id, entry_type: $('entry-type').value,
+      amount: $('entry-amount').value.trim(), category_id: $('entry-category').value,
+      payment_method_id: $('entry-payment').value, occurred_at: occurred.toISOString(), note: $('entry-note').value.trim()
     };
-    try {
-      const editing = state.editing;
-      const path = editing ? `/api/v1/entries/${editing.id}/correct` : '/api/v1/actions/manual';
-      const action = await api(path, { method: 'POST', body });
-      showPending(action, editing ? '确认修改' : '确认记账');
-    } catch (err) { handleError(err); }
+    const editing = state.editing;
+    const path = editing ? `/api/v1/entries/${editing.id}/correct` : '/api/v1/actions/manual';
+    await submitNewAction(path, body, editing ? '更正草稿已生成，请确认后写入。' : '记账草稿已生成，请确认后入账。');
   });
 
-  function showPending(action, title) {
-    state.pending = action; state.pendingKind = title; let payload = action.payload;
-    if (typeof payload === 'string') { try { payload = JSON.parse(payload); } catch (_) {} }
-    $('pending-section').hidden = false; $('pending-title').textContent = title;
-    if (action.kind === 'correct_entry') {
-      const edit = payload.replacement;
-      $('pending-body').innerHTML = edit
-        ? `<div class="pending-amount">${edit.entry_type === 'income' ? '收入' : '支出'} ${centsText(edit.amount_minor, false)}</div><div>冲正原流水，并写入更正后的新流水</div><div class="muted">${esc(edit.note || '')}</div>`
-        : '<div class="pending-amount">冲正原流水</div><div>确认后原金额将与冲正抵消，原记录继续保留</div>';
-    } else {
-      $('pending-body').innerHTML = `<div class="pending-amount">${payload.entry_type === 'income' ? '收入' : '支出'} ${centsText(payload.amount_minor, false)}</div><div class="muted">${esc(payload.note || '')}</div>`;
-    }
-    $('pending-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
-  }
-  async function actOnPending(method) {
-    if (!state.pending) return;
+  async function submitNewAction(path, body, successMessage) {
+    formButtonBusy(true);
     try {
-      await api(`/api/v1/actions/${state.pending.id}/${method}`, { method: 'POST' });
-      state.pending = null; $('pending-section').hidden = true; resetForm(); await Promise.all([loadEntries(), loadReport()]);
-      notice(method === 'confirm' ? '已确认入账' : '已取消草稿');
+      const action = await api(path, { method: 'POST', body });
+      hideReplacePrompt(); showPendingAction(action, successMessage);
+      return action;
+    } catch (err) {
+      if (err.code === 20005) { await prepareReplacement(path, body); return null; }
+      handleError(err); return null;
+    } finally { formButtonBusy(false); }
+  }
+
+  async function prepareReplacement(path, body) {
+    try {
+      const data = await api(`/api/v1/actions/pending?conversation_id=${encodeURIComponent(state.meta.conversation_id)}`);
+      if (!data.action) { notice('草稿状态已变化，请重新提交。'); await loadPendingAction(false); return; }
+      state.pending = data.action; state.pendingBusy = null; state.pendingUnknown = false;
+      state.pendingMessage = '当前会话已有一张待确认草稿。'; state.pendingError = false; renderPendingAction();
+      state.replaceCandidate = { path, body }; state.replaceBusy = false; renderReplacePrompt(data.action, body);
+      $('replace-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
     } catch (err) { handleError(err); }
   }
-  $('confirm-btn').addEventListener('click', () => actOnPending('confirm'));
-  $('cancel-action-btn').addEventListener('click', () => actOnPending('cancel'));
+
+  function candidateView(body) {
+    return {
+      title: state.editing ? '本次修改' : '本次新草稿',
+      amountText: `${entryTypeName(body.entry_type)} ¥${body.amount}`,
+      detail: `${categoryName(body.category_id)} · ${paymentName(body.payment_method_id)} · ${formatTime(body.occurred_at)}${body.note ? ` · ${body.note}` : ''}`
+    };
+  }
+  function renderReplacePrompt(action, body) {
+    const oldView = buildActionViewModel(action), nextView = candidateView(body);
+    $('replace-body').innerHTML = `<div class="replace-option"><h3>当前待确认草稿</h3><strong>${esc(oldView.amountText)}</strong><span class="muted">${esc(oldView.detailText)}</span></div><div class="replace-option"><h3>${esc(nextView.title)}</h3><strong>${esc(nextView.amountText)}</strong><span class="muted">${esc(nextView.detail)}</span></div>`;
+    $('replace-confirm-btn').disabled = false; $('replace-confirm-btn').textContent = '用本次内容替换旧草稿';
+    $('replace-section').hidden = false;
+  }
+  function hideReplacePrompt(clearCandidate = true) {
+    $('replace-section').hidden = true; if (clearCandidate) state.replaceCandidate = null;
+  }
+  $('replace-keep-btn').addEventListener('click', () => { hideReplacePrompt(); notice('已保留旧草稿'); if (state.pending) renderPendingAction(); });
+  $('replace-confirm-btn').addEventListener('click', async () => {
+    if (state.replaceBusy || !state.replaceCandidate || !state.pending) return;
+    state.replaceBusy = true; $('replace-confirm-btn').disabled = true; $('replace-confirm-btn').textContent = '正在替换…';
+    const candidate = state.replaceCandidate;
+    try {
+      const action = await api(candidate.path, { method: 'POST', body: { ...candidate.body, replace_action_id: state.pending.id } });
+      state.replaceBusy = false; hideReplacePrompt(); showPendingAction(action, '已替换旧草稿，请确认新内容。');
+    } catch (err) {
+      state.replaceBusy = false; $('replace-confirm-btn').disabled = false; $('replace-confirm-btn').textContent = '用本次内容替换旧草稿';
+      if (err.code === 20006 || err.code === 20005) {
+        hideReplacePrompt(); notice(err.message); await syncPendingFromServer('草稿状态已经变化，已重新同步当前待确认内容。');
+      } else handleError(err);
+    }
+  });
+
+  function buildActionViewModel(action) {
+    const payload = parsePayload(action);
+    if (action.kind === 'correct_entry') {
+      const original = state.entries.find((entry) => entry.id === payload.original_entry_id);
+      const replacement = payload.replacement;
+      const originalText = original
+        ? `${entryTypeName(original.entry_type)} ${centsText(original.amount_minor)} · ${categoryName(original.category_id)} · ${formatTime(original.occurred_at)}`
+        : `原流水 ${payload.original_entry_id || ''}`;
+      if (replacement) {
+        return {
+          title: '修改流水', status: statusLabels[action.status] || action.status,
+          amountText: `${entryTypeName(replacement.entry_type)} ${centsText(replacement.amount_minor, false)}`,
+          detailText: `新：${categoryName(replacement.category_id)} · ${paymentName(replacement.payment_method_id)} · ${formatTime(replacement.occurred_at)}${replacement.note ? ` · ${replacement.note}` : ''}`,
+          lines: [['原流水', originalText], ['处理方式', '冲正原流水，并写入更正后的新流水']]
+        };
+      }
+      return {
+        title: '删除流水', status: statusLabels[action.status] || action.status,
+        amountText: original ? `冲正 ${centsText(-original.amount_minor, false)}` : '全额冲正',
+        detailText: originalText, lines: [['原流水', originalText], ['处理方式', '确认后冲正，原记录继续保留']]
+      };
+    }
+    return {
+      title: action.kind === 'create_entry' ? '新增流水' : '待确认动作', status: statusLabels[action.status] || action.status,
+      amountText: `${entryTypeName(payload.entry_type)} ${centsText(payload.amount_minor || 0, false)}`,
+      detailText: `${categoryName(payload.category_id)} · ${paymentName(payload.payment_method_id)} · ${payload.occurred_at ? formatTime(payload.occurred_at) : ''}`,
+      lines: [['分类与方式', `${categoryName(payload.category_id)} · ${paymentName(payload.payment_method_id)}`], ['发生时间', payload.occurred_at ? formatTime(payload.occurred_at) : '未提供'], ['备注', payload.note || '无']]
+    };
+  }
+  function showPendingAction(action, message) {
+    state.pending = action; state.pendingBusy = null; state.pendingUnknown = false; state.pendingMessage = message || ''; state.pendingError = false;
+    renderPendingAction(); $('pending-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+  function clearPendingAction() {
+    state.pending = null; state.pendingBusy = null; state.pendingUnknown = false; state.pendingMessage = ''; state.pendingError = false;
+    $('pending-section').hidden = true;
+  }
+  function renderPendingAction() {
+    const action = state.pending;
+    if (!action) { $('pending-section').hidden = true; return; }
+    const view = buildActionViewModel(action), pending = action.status === 'pending';
+    $('pending-section').hidden = false; $('pending-title').textContent = view.title;
+    const pill = $('pending-status'); pill.textContent = state.pendingUnknown ? statusLabels.unknown : view.status; pill.className = `pill ${state.pendingUnknown ? 'expired' : action.status}`;
+    const lines = (view.lines || []).map(([label, value]) => `<div class="pending-line"><span>${esc(label)}</span><span>${esc(value)}</span></div>`).join('');
+    const expiry = pending ? `<div class="muted">有效至 ${esc(formatTime(action.expires_at))}</div>` : '';
+    $('pending-body').innerHTML = `<div class="pending-amount">${esc(view.amountText)}</div>${lines}${expiry}`;
+    const message = $('pending-message'); message.textContent = state.pendingMessage || ''; message.className = `pending-message${state.pendingError ? ' error' : ''}`;
+    const confirm = $('confirm-btn'), cancel = $('cancel-action-btn'), recheck = $('recheck-btn');
+    confirm.hidden = !pending; cancel.hidden = !pending; recheck.hidden = !state.pendingUnknown;
+    const busy = Boolean(state.pendingBusy);
+    confirm.disabled = busy || state.pendingUnknown || !pending; cancel.disabled = busy || state.pendingUnknown || !pending;
+    confirm.textContent = state.pendingBusy === 'confirm' ? '确认中…' : state.pendingBusy === 'recheck' ? '检查中…' : '确认入账';
+    cancel.textContent = state.pendingBusy === 'cancel' ? '取消中…' : '取消';
+  }
+
+  async function loadPendingAction(showRecoveredNotice) {
+    try {
+      const data = await api(`/api/v1/actions/pending?conversation_id=${encodeURIComponent(state.meta.conversation_id)}`);
+      state.replaceCandidate = null; hideReplacePrompt();
+      if (data.action) { showPendingAction(data.action, showRecoveredNotice ? '已恢复上次未处理的草稿。' : ''); }
+      else { clearPendingAction(); }
+    } catch (err) { handleError(err); }
+  }
+  async function syncPendingFromServer(message) {
+    try {
+      const data = await api(`/api/v1/actions/pending?conversation_id=${encodeURIComponent(state.meta.conversation_id)}`);
+      if (data.action) showPendingAction(data.action, message || ''); else { clearPendingAction(); notice(message || '当前没有待确认草稿'); }
+    } catch (err) { handleError(err); }
+  }
+
+  $('confirm-btn').addEventListener('click', confirmPending);
+  $('cancel-action-btn').addEventListener('click', cancelPending);
+  $('recheck-btn').addEventListener('click', () => { if (state.pending) reconcilePending(state.pending.id, '正在重新检查动作状态…'); });
+
+  async function confirmPending() {
+    if (!state.pending || state.pendingBusy || state.pendingUnknown) return;
+    const actionID = state.pending.id;
+    state.pendingBusy = 'confirm'; state.pendingMessage = '正在确认并入账，请不要关闭页面…'; state.pendingError = false; renderPendingAction();
+    try {
+      const confirmation = await api(`/api/v1/actions/${actionID}/confirm`, { method: 'POST' });
+      await completeConfirmed(confirmation.action || { ...state.pending, status: 'confirmed' }, confirmation);
+    } catch (err) {
+      if (err.network || [20001, 20002, 20003, 20004, 20006].includes(err.code)) {
+        await reconcilePending(actionID, err.network ? '确认请求网络异常，正在核对服务端实际状态…' : err.message);
+      } else {
+        state.pendingBusy = null; state.pendingMessage = err.message; state.pendingError = true; renderPendingAction();
+      }
+    }
+  }
+  async function cancelPending() {
+    if (!state.pending || state.pendingBusy || state.pendingUnknown) return;
+    const actionID = state.pending.id;
+    state.pendingBusy = 'cancel'; state.pendingMessage = '正在取消草稿…'; state.pendingError = false; renderPendingAction();
+    try {
+      const action = await api(`/api/v1/actions/${actionID}/cancel`, { method: 'POST' });
+      completeCancelled(action);
+    } catch (err) {
+      if (err.network || [20001, 20002, 20003, 20004, 20006].includes(err.code)) {
+        await reconcilePending(actionID, err.network ? '取消请求网络异常，正在核对服务端实际状态…' : err.message);
+      } else {
+        state.pendingBusy = null; state.pendingMessage = err.message; state.pendingError = true; renderPendingAction();
+      }
+    }
+  }
+  function confirmedMessage(action, confirmation) {
+    if (action.kind === 'create_entry') return '已确认入账，流水和报表已更新。';
+    if (confirmation?.replacement) return '已确认修改：原流水已冲正，并写入更正后的新流水。';
+    return '已确认删除：原流水已冲正，原记录继续保留。';
+  }
+  async function completeConfirmed(action, confirmation) {
+    const message = confirmedMessage(action, confirmation);
+    state.pending = { ...action, status: 'confirmed' }; state.pendingBusy = null; state.pendingUnknown = false; state.pendingMessage = message; state.pendingError = false;
+    renderPendingAction(); resetForm(); notice(message);
+    try { await Promise.all([loadEntries(), loadReport()]); } catch (_) {}
+  }
+  function completeCancelled(action) {
+    state.pending = { ...action, status: 'cancelled' }; state.pendingBusy = null; state.pendingUnknown = false; state.pendingMessage = '已取消该草稿，没有写入账本。'; state.pendingError = false;
+    renderPendingAction(); resetForm(); notice('已取消草稿');
+  }
+  async function reconcilePending(actionID, progressMessage) {
+    state.pendingBusy = 'recheck'; state.pendingMessage = progressMessage; state.pendingError = false; renderPendingAction();
+    try {
+      const action = await api(`/api/v1/actions/${actionID}`);
+      state.pendingBusy = null; state.pendingUnknown = false;
+      if (action.status === 'confirmed') { await completeConfirmed(action, null); return; }
+      state.pending = action;
+      if (action.status === 'pending') { state.pendingMessage = '网络已恢复，草稿仍在等待确认，可重新点击确认或取消。'; state.pendingError = false; renderPendingAction(); return; }
+      state.pendingMessage = `动作状态已更新为“${statusLabels[action.status] || action.status}”，当前不能再确认。`; state.pendingError = action.status === 'expired';
+      renderPendingAction(); resetForm();
+    } catch (err) {
+      state.pendingBusy = null; state.pendingUnknown = true; state.pendingMessage = `${progressMessage || '暂时无法确认结果'} 请稍后点击“重新检查状态”。`; state.pendingError = true; renderPendingAction();
+    }
+  }
 
   async function loadEntries() {
     try { state.entries = await api('/api/v1/entries?limit=100'); renderEntries(); } catch (err) { handleError(err); }
@@ -149,29 +336,25 @@
     const host = $('entries');
     if (!state.entries.length) { host.innerHTML = '<p class="empty">还没有流水，先手动记一笔。</p>'; return; }
     const reversed = new Set(state.entries.filter((e) => e.entry_type === 'reversal' && e.reverses_entry_id).map((e) => e.reverses_entry_id));
-    const category = Object.fromEntries(state.meta.categories.map((c) => [c.id, c.name]));
-    const payment = Object.fromEntries(state.meta.payment_methods.map((p) => [p.id, p.name]));
     host.innerHTML = state.entries.map((entry) => {
       const isReversal = entry.entry_type === 'reversal', wasReversed = reversed.has(entry.id);
-      const typeName = isReversal ? '冲正' : entry.entry_type === 'income' ? '收入' : '支出';
       const editable = !isReversal && !wasReversed;
       const actions = editable ? `<div class="ledger-actions"><button class="ghost" data-edit="${esc(entry.id)}">修改</button><button class="danger" data-delete="${esc(entry.id)}">删除</button></div>` : `<span class="badge">${wasReversed ? '已冲正' : '冲正记录'}</span>`;
-      return `<article class="ledger-row ${wasReversed ? 'reversed' : ''}"><div class="ledger-main"><div class="ledger-title">${typeName} · ${esc(category[entry.category_id] || '未知分类')} ${wasReversed ? '<span class="badge">已冲正</span>' : ''}</div><div class="ledger-meta">${formatTime(entry.occurred_at)} · ${esc(payment[entry.payment_method_id] || '未知方式')}${entry.note ? ` · ${esc(entry.note)}` : ''}</div></div><div class="ledger-side"><span class="amount ${esc(entry.entry_type)}">${centsText(entry.amount_minor)}</span>${actions}</div></article>`;
+      return `<article class="ledger-row ${wasReversed ? 'reversed' : ''}"><div class="ledger-main"><div class="ledger-title">${entryTypeName(entry.entry_type)} · ${esc(categoryName(entry.category_id))} ${wasReversed ? '<span class="badge">已冲正</span>' : ''}</div><div class="ledger-meta">${formatTime(entry.occurred_at)} · ${esc(paymentName(entry.payment_method_id))}${entry.note ? ` · ${esc(entry.note)}` : ''}</div></div><div class="ledger-side"><span class="amount ${esc(entry.entry_type)}">${centsText(entry.amount_minor)}</span>${actions}</div></article>`;
     }).join('');
     host.querySelectorAll('[data-edit]').forEach((button) => button.addEventListener('click', () => beginEdit(button.dataset.edit)));
     host.querySelectorAll('[data-delete]').forEach((button) => button.addEventListener('click', () => beginDelete(button.dataset.delete)));
   }
-  function beginDelete(entryID) {
-    api(`/api/v1/entries/${entryID}/reverse`, { method: 'POST', body: { conversation_id: state.meta.conversation_id } })
-      .then((action) => showPending(action, '确认删除')).catch(handleError);
+  async function beginDelete(entryID) {
+    await submitNewAction(`/api/v1/entries/${entryID}/reverse`, { conversation_id: state.meta.conversation_id }, '删除草稿已生成，请确认后冲正。');
   }
   function beginEdit(entryID) {
     const entry = state.entries.find((e) => e.id === entryID); if (!entry) return;
-    state.editing = entry; $('entry-type').value = entry.entry_type; filterCategories(); $('entry-category').value = entry.category_id;
+    hideReplacePrompt(); state.editing = entry; $('entry-type').value = entry.entry_type; filterCategories(); $('entry-category').value = entry.category_id;
     $('entry-payment').value = entry.payment_method_id; $('entry-amount').value = plainAmount(entry.amount_minor);
     $('entry-note').value = entry.note || ''; $('entry-time').value = localInputTime(new Date(entry.occurred_at));
     $('form-title').textContent = '修改流水'; $('form-hint').textContent = '确认后会冲正原流水并写入新流水'; $('entry-submit').textContent = '生成更正草稿'; $('cancel-edit').hidden = false;
-    $('pending-section').hidden = true; state.pending = null; $('entry-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('entry-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
   async function loadReport() {
@@ -187,7 +370,6 @@
     if (err && (err.code === 40001 || err.code === 40002)) { showLogin(); if (err.code === 40002) $('login-error').textContent = err.message; return; }
     notice(err?.message || '请求失败');
   }
-
   async function bootstrap() {
     try { state.user = await api('/api/v1/auth/me'); await showApp(); } catch (_) { showLogin(); }
   }
