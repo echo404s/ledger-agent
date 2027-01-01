@@ -48,6 +48,12 @@
 | 30002 | `CodeEntryNotFound` | 要冲正或更正的流水不存在，或不属于当前用户 |
 | 30003 | `CodeEntryAlreadyReversed` | 该流水已经被冲正，不能再次冲正或更正 |
 | 30004 | `CodeEntryNotCorrectable` | 冲正流水不能再作为冲正或更正目标 |
+| 50001 | `CodeModelTimeout` | 模型调用超时，本次没有入账 |
+| 50002 | `CodeModelRateLimited` | 模型服务限流，可稍后重试 |
+| 50003 | `CodeModelUnavailable` | 模型网络、服务端、鉴权或配置问题，对外统一提示智能服务不可用 |
+| 50004 | `CodeModelInvalidResponse` | 模型响应结构、工具调用参数或协议解析失败 |
+| 50005 | `CodeAgentFailed` | Agent 轮次、工具限制或未分类编排失败 |
+| 50006 | `CodeRequestCanceled` | 请求被用户或服务关闭主动取消 |
 | 99999 | `CodeInternalError` | 未分类的内部错误或 panic |
 
 ## 公共方法

@@ -15,6 +15,7 @@ type Dependencies struct {
 	Health *handler.HealthHandler
 	Ledger *handler.LedgerHandler
 	Auth   *handler.AuthHandler
+	Agent  *handler.AgentHandler
 }
 
 // New builds the HTTP routing table.
@@ -52,5 +53,6 @@ func New(dependencies Dependencies) *gin.Engine {
 	protected.POST("/entries/:id/correct", dependencies.Ledger.RequestEntryCorrection)
 	protected.GET("/entries", dependencies.Ledger.ListEntries)
 	protected.GET("/reports/categories", dependencies.Ledger.PeriodCategoryReport)
+	protected.POST("/agent/messages", dependencies.Agent.SendMessage)
 	return engine
 }

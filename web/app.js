@@ -4,7 +4,7 @@
   const loginView = $('login-view'), appView = $('app-view'), toast = $('toast');
   const state = {
     user: null, meta: null, entries: [], reportPeriod: 'this_month', editing: null,
-    formBusy: false, pending: null, pendingBusy: null, pendingUnknown: false,
+    formBusy: false, agentBusy: false, pending: null, pendingBusy: null, pendingUnknown: false,
     pendingMessage: '', pendingError: false, replaceCandidate: null, replaceBusy: false
   };
   const statusLabels = { pending: '待确认', confirmed: '已确认', cancelled: '已取消', expired: '已过期', superseded: '已被替代', unknown: '状态未知' };
@@ -63,6 +63,7 @@
     state.user = null; state.meta = null; state.entries = []; state.pending = null; state.replaceCandidate = null;
     appView.hidden = true; loginView.hidden = false; $('login-password').value = '';
     $('pending-section').hidden = true; $('replace-section').hidden = true;
+    $('agent-reply').hidden = true; $('agent-fallback').hidden = true; $('agent-text').value = ''; setAgentBusy(false);
   }
   async function showApp() {
     loginView.hidden = true; appView.hidden = false;
@@ -81,6 +82,74 @@
     try { await api('/api/v1/auth/logout', { method: 'POST' }); } catch (_) {}
     showLogin();
   });
+
+  const agentModelCodes = new Set([50001, 50002, 50003, 50004, 50005, 50006]);
+  function setAgentBusy(busy) {
+    state.agentBusy = busy; const button = $('agent-send-btn'), retry = $('agent-retry-btn');
+    if (button) { button.disabled = busy; button.textContent = busy ? '理解中…' : '智能识别'; }
+    if (retry) retry.disabled = busy;
+  }
+  function clearAgentNotices() {
+    $('agent-reply').hidden = true; $('agent-reply').textContent = '';
+    $('agent-fallback').hidden = true; $('agent-fallback-message').textContent = '';
+  }
+  $('agent-form').addEventListener('submit', async (event) => { event.preventDefault(); await sendAgentMessage(); });
+  $('agent-retry-btn').addEventListener('click', sendAgentMessage);
+  $('agent-manual-btn').addEventListener('click', useManualFallback);
+
+  async function sendAgentMessage() {
+    if (state.agentBusy) return;
+    const text = $('agent-text').value.trim();
+    if (!text) { notice('请先用一句话描述要记录的收支'); $('agent-text').focus(); return; }
+    clearAgentNotices(); setAgentBusy(true);
+    try {
+      const result = await api('/api/v1/agent/messages', {
+        method: 'POST', body: { conversation_id: state.meta.conversation_id, text }
+      });
+      const reply = (result.reply || '').trim() || '已处理完成，没有需要确认的草稿。';
+      $('agent-reply').textContent = reply; $('agent-reply').hidden = false;
+      $('agent-text').value = '';
+      await syncPendingAfterAgent(true);
+    } catch (err) {
+      if (err.code === 40001 || err.code === 40002) { handleError(err); return; }
+      if (err.network) {
+        showAgentFailure('服务暂时不可用', '无法连接记账服务，请稍后重试。原输入已保留，已有草稿状态以重新连接后的查询结果为准。');
+        return;
+      }
+      if (agentModelCodes.has(err.code)) {
+        showAgentFailure('智能理解暂时不可用', `${err.message || '模型暂时不可用'}。原始输入已保留，你可以重试，或直接使用下方手动记账。`);
+        await recoverPendingAfterAgentFailure();
+        return;
+      }
+      handleError(err);
+    } finally { setAgentBusy(false); }
+  }
+  function showAgentFailure(title, message) {
+    $('agent-reply').hidden = true; $('agent-fallback-title').textContent = title;
+    $('agent-fallback-message').textContent = message; $('agent-fallback').hidden = false;
+  }
+  async function reconcilePendingAfterAgent(message, clearWhenMissing) {
+    try {
+      const data = await api(`/api/v1/actions/pending?conversation_id=${encodeURIComponent(state.meta.conversation_id)}`);
+      if (data.action) showPendingAction(data.action, message);
+      else if (clearWhenMissing) clearPendingAction();
+    } catch (_) {
+      // 查询失败时保留页面当前卡片，不能把内存中的草稿误当成已取消。
+    }
+  }
+  async function syncPendingAfterAgent(success) {
+    await reconcilePendingAfterAgent(success ? '智能记账已生成待确认草稿，请确认后入账。' : '', success);
+  }
+  async function recoverPendingAfterAgentFailure() {
+    await reconcilePendingAfterAgent('智能理解未完成，已恢复当前待确认草稿；可继续确认或取消。', false);
+  }
+  function useManualFallback() {
+    const original = $('agent-text').value.trim();
+    if (original && !$('entry-note').value.trim()) $('entry-note').value = original.slice(0, 500);
+    $('entry-form').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setTimeout(() => $('entry-amount').focus(), 250);
+    notice('已切换到手动记账，请填写金额和分类');
+  }
 
   async function loadAll() {
     try {

@@ -32,6 +32,12 @@ const (
 	CodeEntryNotFound         BusinessCode = 30002
 	CodeEntryAlreadyReversed  BusinessCode = 30003
 	CodeEntryNotCorrectable   BusinessCode = 30004
+	CodeModelTimeout          BusinessCode = 50001
+	CodeModelRateLimited      BusinessCode = 50002
+	CodeModelUnavailable      BusinessCode = 50003
+	CodeModelInvalidResponse  BusinessCode = 50004
+	CodeAgentFailed           BusinessCode = 50005
+	CodeRequestCanceled       BusinessCode = 50006
 	CodeInternalError         BusinessCode = 99999
 )
 
@@ -83,6 +89,18 @@ func (c BusinessCode) Message() string {
 		return "流水已被冲正"
 	case CodeEntryNotCorrectable:
 		return "该流水不支持冲正或更正"
+	case CodeModelTimeout:
+		return "模型响应超时，本次没有入账，请重试或改用手动记账"
+	case CodeModelRateLimited:
+		return "模型服务当前繁忙，请稍后重试或改用手动记账"
+	case CodeModelUnavailable:
+		return "智能服务暂时不可用，请重试或改用手动记账"
+	case CodeModelInvalidResponse:
+		return "模型返回内容无法安全解析，请重试或改用手动记账"
+	case CodeAgentFailed:
+		return "智能理解未完成，请重试或改用手动记账"
+	case CodeRequestCanceled:
+		return "请求已取消"
 	default:
 		return "服务器内部错误"
 	}
