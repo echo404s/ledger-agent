@@ -103,7 +103,25 @@ func (p *Postgres) CreatePendingAction(
 	if err != nil {
 		return domain.PendingAction{}, fmt.Errorf("encode pending action payload: %w", err)
 	}
-	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCreateEntry, payload, now, expiresAt)
+	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCreateEntry, payload, now, expiresAt, "")
+}
+
+// CreatePendingActionReplacing 在 replaceActionID 匹配当前待确认动作时，
+// 于同一事务内把旧动作标为 superseded 并创建新动作；空值保持不静默覆盖的语义。
+func (p *Postgres) CreatePendingActionReplacing(
+	ctx context.Context,
+	userID string,
+	conversationID string,
+	draft domain.EntryDraft,
+	now time.Time,
+	expiresAt time.Time,
+	replaceActionID string,
+) (domain.PendingAction, error) {
+	payload, err := json.Marshal(draft)
+	if err != nil {
+		return domain.PendingAction{}, fmt.Errorf("encode pending action payload: %w", err)
+	}
+	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCreateEntry, payload, now, expiresAt, replaceActionID)
 }
 
 // CreateCorrectionAction stores a reversal or correction draft without
@@ -120,7 +138,24 @@ func (p *Postgres) CreateCorrectionAction(
 	if err != nil {
 		return domain.PendingAction{}, fmt.Errorf("encode correction action payload: %w", err)
 	}
-	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCorrectEntry, encoded, now, expiresAt)
+	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCorrectEntry, encoded, now, expiresAt, "")
+}
+
+// CreateCorrectionActionReplacing 创建冲正或更正草稿，并可原子替代当前会话旧草稿。
+func (p *Postgres) CreateCorrectionActionReplacing(
+	ctx context.Context,
+	userID string,
+	conversationID string,
+	payload domain.CorrectionDraft,
+	now time.Time,
+	expiresAt time.Time,
+	replaceActionID string,
+) (domain.PendingAction, error) {
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		return domain.PendingAction{}, fmt.Errorf("encode correction action payload: %w", err)
+	}
+	return p.createPendingAction(ctx, userID, conversationID, domain.ActionKindCorrectEntry, encoded, now, expiresAt, replaceActionID)
 }
 
 func (p *Postgres) createPendingAction(
@@ -131,7 +166,10 @@ func (p *Postgres) createPendingAction(
 	payload []byte,
 	now time.Time,
 	expiresAt time.Time,
+	replaceActionID string,
 ) (domain.PendingAction, error) {
+	now = now.UTC()
+	expiresAt = expiresAt.UTC()
 	row := pendingActionRow{
 		ID:             uuid.NewString(),
 		UserID:         userID,
@@ -143,8 +181,58 @@ func (p *Postgres) createPendingAction(
 		CreatedAt:      now,
 		UpdatedAt:      now,
 	}
-	if err := p.db.WithContext(ctx).Create(&row).Error; err != nil {
-		return domain.PendingAction{}, mapCreateActionError(err)
+	err := p.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockConversationOwned(tx, userID, conversationID); err != nil {
+			return err
+		}
+		var current pendingActionRow
+		find := tx.Model(&pendingActionRow{}).
+			Where("user_id = ? AND conversation_id = ? AND status = ?", userID, conversationID, domain.ActionPending).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Take(&current)
+		switch {
+		case find.Error == nil:
+			if replaceActionID != "" && current.ID != replaceActionID {
+				return domain.ErrActionVersionConflict
+			}
+			if !now.Before(current.ExpiresAt) {
+				update := tx.Model(&pendingActionRow{}).
+					Where("id = ? AND user_id = ? AND status = ?", current.ID, userID, domain.ActionPending).
+					Updates(map[string]any{"status": domain.ActionExpired, "decided_at": now, "updated_at": now})
+				if update.Error != nil {
+					return fmt.Errorf("expire stale pending action: %w", update.Error)
+				}
+				if update.RowsAffected != 1 {
+					return domain.ErrActionVersionConflict
+				}
+			} else {
+				if replaceActionID == "" {
+					return domain.ErrActionAlreadyPending
+				}
+				update := tx.Model(&pendingActionRow{}).
+					Where("id = ? AND user_id = ? AND status = ?", current.ID, userID, domain.ActionPending).
+					Updates(map[string]any{"status": domain.ActionSuperseded, "decided_at": now, "updated_at": now})
+				if update.Error != nil {
+					return fmt.Errorf("supersede pending action: %w", update.Error)
+				}
+				if update.RowsAffected != 1 {
+					return domain.ErrActionVersionConflict
+				}
+			}
+		case errors.Is(find.Error, gorm.ErrRecordNotFound):
+			if replaceActionID != "" {
+				return domain.ErrActionVersionConflict
+			}
+		default:
+			return fmt.Errorf("load current pending action: %w", find.Error)
+		}
+		if err := tx.Create(&row).Error; err != nil {
+			return mapCreateActionError(err)
+		}
+		return nil
+	})
+	if err != nil {
+		return domain.PendingAction{}, err
 	}
 	return row.domain(), nil
 }
@@ -195,6 +283,8 @@ func (p *Postgres) ConfirmAction(
 			return nil
 		case domain.ActionPending:
 			// Continue below while holding the row lock inside this transaction.
+		case domain.ActionExpired:
+			return fmt.Errorf("%w: status=expired", domain.ErrActionExpired)
 		default:
 			return fmt.Errorf("%w: status=%s", domain.ErrActionNotConfirmable, action.Status)
 		}
@@ -251,6 +341,8 @@ func (p *Postgres) CancelAction(
 		case domain.ActionCancelled:
 			resultAction = action
 			return nil
+		case domain.ActionExpired:
+			return fmt.Errorf("%w: status=expired", domain.ErrActionExpired)
 		case domain.ActionPending:
 			if !now.Before(action.ExpiresAt) {
 				if err := expireAction(tx, action.ID, action.UserID, now); err != nil {

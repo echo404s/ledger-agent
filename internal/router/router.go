@@ -44,6 +44,8 @@ func New(dependencies Dependencies) *gin.Engine {
 	protected.GET("/auth/me", dependencies.Auth.Me)
 	protected.GET("/meta", dependencies.Auth.Metadata)
 	protected.POST("/actions/manual", dependencies.Ledger.CreateManualEntry)
+	protected.GET("/actions/pending", dependencies.Ledger.GetPendingAction)
+	protected.GET("/actions/:id", dependencies.Ledger.GetAction)
 	protected.POST("/actions/:id/confirm", dependencies.Ledger.ConfirmAction)
 	protected.POST("/actions/:id/cancel", dependencies.Ledger.CancelAction)
 	protected.POST("/entries/:id/reverse", dependencies.Ledger.RequestEntryReversal)

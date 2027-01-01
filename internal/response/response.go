@@ -13,25 +13,26 @@ import (
 type BusinessCode int
 
 const (
-	CodeSuccess              BusinessCode = 0
-	CodeInvalidRequest       BusinessCode = 10001
-	CodeInvalidInput         BusinessCode = 10002
-	CodeReferenceNotFound    BusinessCode = 10003
-	CodeRouteNotFound        BusinessCode = 10004
-	CodeMethodNotAllowed     BusinessCode = 10005
-	CodeUnauthorized         BusinessCode = 40001
-	CodeInvalidCredentials   BusinessCode = 40002
-	CodeUsernameTaken        BusinessCode = 40003
-	CodeActionNotFound       BusinessCode = 20001
-	CodeActionExpired        BusinessCode = 20002
-	CodeActionNotConfirmable BusinessCode = 20003
-	CodeActionNotCancellable BusinessCode = 20004
-	CodeActionAlreadyPending BusinessCode = 20005
-	CodeLedgerInconsistent   BusinessCode = 30001
-	CodeEntryNotFound        BusinessCode = 30002
-	CodeEntryAlreadyReversed BusinessCode = 30003
-	CodeEntryNotCorrectable  BusinessCode = 30004
-	CodeInternalError        BusinessCode = 99999
+	CodeSuccess               BusinessCode = 0
+	CodeInvalidRequest        BusinessCode = 10001
+	CodeInvalidInput          BusinessCode = 10002
+	CodeReferenceNotFound     BusinessCode = 10003
+	CodeRouteNotFound         BusinessCode = 10004
+	CodeMethodNotAllowed      BusinessCode = 10005
+	CodeUnauthorized          BusinessCode = 40001
+	CodeInvalidCredentials    BusinessCode = 40002
+	CodeUsernameTaken         BusinessCode = 40003
+	CodeActionNotFound        BusinessCode = 20001
+	CodeActionExpired         BusinessCode = 20002
+	CodeActionNotConfirmable  BusinessCode = 20003
+	CodeActionNotCancellable  BusinessCode = 20004
+	CodeActionAlreadyPending  BusinessCode = 20005
+	CodeActionVersionConflict BusinessCode = 20006
+	CodeLedgerInconsistent    BusinessCode = 30001
+	CodeEntryNotFound         BusinessCode = 30002
+	CodeEntryAlreadyReversed  BusinessCode = 30003
+	CodeEntryNotCorrectable   BusinessCode = 30004
+	CodeInternalError         BusinessCode = 99999
 )
 
 // Envelope is the single response shape for business APIs.
@@ -72,6 +73,8 @@ func (c BusinessCode) Message() string {
 		return "当前状态不允许取消"
 	case CodeActionAlreadyPending:
 		return "当前会话已有待确认动作"
+	case CodeActionVersionConflict:
+		return "待确认动作状态已变化，请刷新后重试"
 	case CodeLedgerInconsistent:
 		return "已确认动作缺少对应流水"
 	case CodeEntryNotFound:
