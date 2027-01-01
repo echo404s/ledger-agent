@@ -15,7 +15,8 @@ import (
 )
 
 type createEntryActionRequest struct {
-	ConversationID string `json:"conversation_id"`
+	ConversationID  string `json:"conversation_id"`
+	ReplaceActionID string `json:"replace_action_id"`
 }
 
 type correctEntryActionRequest struct {
@@ -26,6 +27,7 @@ type correctEntryActionRequest struct {
 	PaymentMethodID string    `json:"payment_method_id"`
 	OccurredAt      time.Time `json:"occurred_at"`
 	Note            string    `json:"note"`
+	ReplaceActionID string    `json:"replace_action_id"`
 }
 
 // RequestEntryReversal creates a pending action for deleting an entry through
@@ -41,7 +43,7 @@ func (h *LedgerHandler) RequestEntryReversal(c *gin.Context) {
 		response.Fail(c, response.CodeInvalidRequest, "")
 		return
 	}
-	action, err := h.ledger.RequestEntryReversal(c.Request.Context(), user.ID, request.ConversationID, c.Param("id"))
+	action, err := h.ledger.RequestEntryReversalReplacing(c.Request.Context(), user.ID, request.ConversationID, c.Param("id"), request.ReplaceActionID)
 	if err != nil {
 		writeLedgerError(c, err)
 		return
@@ -72,6 +74,7 @@ func (h *LedgerHandler) RequestEntryCorrection(c *gin.Context) {
 		PaymentMethodID: request.PaymentMethodID,
 		OccurredAt:      request.OccurredAt,
 		Note:            request.Note,
+		ReplaceActionID: request.ReplaceActionID,
 	})
 	if err != nil {
 		writeLedgerError(c, err)

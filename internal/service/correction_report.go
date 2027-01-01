@@ -22,20 +22,29 @@ type EntryCorrectionInput struct {
 	PaymentMethodID string
 	OccurredAt      time.Time
 	Note            string
+	ReplaceActionID string
 }
 
 // RequestEntryReversal creates a pending action that will post only a reversal
 // entry when confirmed. It does not change the ledger by itself.
 func (s *LedgerService) RequestEntryReversal(ctx context.Context, userID, conversationID, entryID string) (domain.PendingAction, error) {
+	return s.RequestEntryReversalReplacing(ctx, userID, conversationID, entryID, "")
+}
+
+// RequestEntryReversalReplacing 创建删除待确认动作，并可在新动作有效时原子替代旧草稿。
+func (s *LedgerService) RequestEntryReversalReplacing(ctx context.Context, userID, conversationID, entryID, replaceActionID string) (domain.PendingAction, error) {
 	if !validUUID(userID) || !validUUID(conversationID) || !validUUID(entryID) {
 		return domain.PendingAction{}, fmt.Errorf("%w: user_id, conversation_id, and entry_id must be UUIDs", domain.ErrInvalidInput)
+	}
+	if replaceActionID != "" && !validUUID(replaceActionID) {
+		return domain.PendingAction{}, fmt.Errorf("%w: replace_action_id must be a UUID", domain.ErrInvalidInput)
 	}
 	payload := domain.CorrectionDraft{OriginalEntryID: entryID}
 	if err := payload.Validate(); err != nil {
 		return domain.PendingAction{}, err
 	}
 	now := s.now().UTC()
-	return s.repository.CreateCorrectionAction(ctx, userID, conversationID, payload, now, now.Add(s.draftTTL))
+	return s.repository.CreateCorrectionActionReplacing(ctx, userID, conversationID, payload, now, now.Add(s.draftTTL), replaceActionID)
 }
 
 // RequestEntryCorrection creates a pending action that will atomically post a
@@ -47,6 +56,9 @@ func (s *LedgerService) RequestEntryCorrection(ctx context.Context, input EntryC
 	if !validUUID(input.CategoryID) || !validUUID(input.PaymentMethodID) {
 		return domain.PendingAction{}, fmt.Errorf("%w: category_id and payment_method_id must be UUIDs", domain.ErrInvalidInput)
 	}
+	if input.ReplaceActionID != "" && !validUUID(input.ReplaceActionID) {
+		return domain.PendingAction{}, fmt.Errorf("%w: replace_action_id must be a UUID", domain.ErrInvalidInput)
+	}
 	amountMinor, err := money.ParseAmount(input.Amount)
 	if err != nil {
 		return domain.PendingAction{}, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
@@ -57,7 +69,7 @@ func (s *LedgerService) RequestEntryCorrection(ctx context.Context, input EntryC
 		return domain.PendingAction{}, err
 	}
 	payload := domain.CorrectionDraft{OriginalEntryID: input.EntryID, Replacement: &draft}
-	return s.repository.CreateCorrectionAction(ctx, input.UserID, input.ConversationID, payload, now, now.Add(s.draftTTL))
+	return s.repository.CreateCorrectionActionReplacing(ctx, input.UserID, input.ConversationID, payload, now, now.Add(s.draftTTL), input.ReplaceActionID)
 }
 
 // ListEntries returns immutable ledger rows matching the bounded filter.

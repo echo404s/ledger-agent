@@ -236,7 +236,7 @@ make test-ledger
 - `GET /api/v1/auth/me`：返回当前用户。
 - `GET /api/v1/meta`：返回当前用户、默认手动记账会话、支付方式和分类，供手机页面使用。
 
-- `POST /api/v1/actions/manual`：手动新增收入或支出草稿，成功响应 `data` 为状态 `pending` 的动作，不写流水。
+- `POST /api/v1/actions/manual`：手动新增收入或支出草稿，成功响应 `data` 为状态 `pending` 的动作，不写流水。可选字段 `replace_action_id` 用于显式替代当前会话中旧的 pending 草稿；不传时如果已有未过期草稿，返回业务码 `20005`，不会静默覆盖。
 
   ```json
   {
@@ -252,6 +252,8 @@ make test-ledger
 
   `occurred_at` 可省略，省略时使用当前时间；`note` 最长 500 个字符。金额经过 `money.ParseAmount` 解析为整数分，支出最终写为负数、收入写为正数。
 
+- `GET /api/v1/actions/:id`：返回当前用户指定动作的最新状态；若 pending 已过期，会先原子标记为 `expired` 后返回。用于确认网络中断后核对动作是否已成功入账。
+- `GET /api/v1/actions/pending?conversation_id=...`：返回该会话当前唯一有效的 pending 动作，数据格式为 `{"action": {...}}`；不存在或已过期时 `action` 为 `null`。
 - `POST /api/v1/actions/:id/confirm`：无请求体。对 `pending` 且未过期的动作，在同一数据库事务内加行锁、条件更新为 `confirmed` 并插入唯一流水。重复确认或并发确认返回同一 `entry.id`，不会重复入账。
 - `POST /api/v1/actions/:id/cancel`：无请求体。只允许取消 `pending` 动作，重复取消幂等；已确认、已过期、已替代动作返回业务错误码 `20004`。
 
@@ -267,6 +269,8 @@ make test-ledger
 - `GET /api/v1/reports/categories`：当前用户报表。参数 `period`（`today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month`）及可选 `reference`（RFC3339，缺省当前时间）。
 
 冲正沿用原流水的发生时间，因此会抵消原所属月份。更正后的替换流水可以使用新的金额、分类、支付方式或时间，因而允许跨分类、跨月调整。已有冲正流水的原记录不能再次冲正或更正；冲正流水本身也不能作为更正目标。
+
+冲正和更正请求同样支持可选 `replace_action_id`。创建新动作时，后端锁定该用户会话内的当前 pending 动作并与传入 ID 比较：匹配则将旧动作原子更新为 `superseded` 后创建新动作；不匹配、已经确认/取消/过期或已被其他请求替代时返回 `20006`，不创建新动作。若旧 pending 已自然过期，创建流程会先把旧动作标记为 `expired`，再允许创建新草稿。替代与确认并发时由动作行锁串行化，只有一个结果生效。
 
 ## 本地开发
 

@@ -23,6 +23,15 @@ type LedgerRepository interface {
 		now time.Time,
 		expiresAt time.Time,
 	) (domain.PendingAction, error)
+	CreatePendingActionReplacing(
+		ctx context.Context,
+		userID string,
+		conversationID string,
+		draft domain.EntryDraft,
+		now time.Time,
+		expiresAt time.Time,
+		replaceActionID string,
+	) (domain.PendingAction, error)
 	ConfirmAction(ctx context.Context, userID, actionID string, now time.Time) (domain.Confirmation, error)
 	CancelAction(ctx context.Context, userID, actionID string, now time.Time) (domain.PendingAction, error)
 	CreateCorrectionAction(
@@ -33,6 +42,17 @@ type LedgerRepository interface {
 		now time.Time,
 		expiresAt time.Time,
 	) (domain.PendingAction, error)
+	CreateCorrectionActionReplacing(
+		ctx context.Context,
+		userID string,
+		conversationID string,
+		payload domain.CorrectionDraft,
+		now time.Time,
+		expiresAt time.Time,
+		replaceActionID string,
+	) (domain.PendingAction, error)
+	GetAction(ctx context.Context, userID, actionID string, now time.Time) (domain.PendingAction, error)
+	GetPendingAction(ctx context.Context, userID, conversationID string, now time.Time) (*domain.PendingAction, error)
 	ListEntries(ctx context.Context, filter domain.LedgerFilter) ([]domain.LedgerEntry, error)
 	AggregateByCategory(ctx context.Context, userID string, start, end time.Time) ([]domain.CategoryAggregate, error)
 }
@@ -66,6 +86,7 @@ type CreateManualEntryInput struct {
 	PaymentMethodID string
 	OccurredAt      time.Time
 	Note            string
+	ReplaceActionID string
 }
 
 // CreateManualEntry creates a pending action. It never writes to the ledger.
@@ -76,6 +97,9 @@ func (s *LedgerService) CreateManualEntry(ctx context.Context, input CreateManua
 	if !validUUID(input.CategoryID) || !validUUID(input.PaymentMethodID) {
 		return domain.PendingAction{}, fmt.Errorf("%w: category_id and payment_method_id must be UUIDs", domain.ErrInvalidInput)
 	}
+	if input.ReplaceActionID != "" && !validUUID(input.ReplaceActionID) {
+		return domain.PendingAction{}, fmt.Errorf("%w: replace_action_id must be a UUID", domain.ErrInvalidInput)
+	}
 	amountMinor, err := money.ParseAmount(input.Amount)
 	if err != nil {
 		return domain.PendingAction{}, fmt.Errorf("%w: %v", domain.ErrInvalidInput, err)
@@ -85,14 +109,31 @@ func (s *LedgerService) CreateManualEntry(ctx context.Context, input CreateManua
 	if err := draft.Validate(); err != nil {
 		return domain.PendingAction{}, err
 	}
-	return s.repository.CreatePendingAction(
+	return s.repository.CreatePendingActionReplacing(
 		ctx,
 		input.UserID,
 		input.ConversationID,
 		draft,
 		now,
 		now.Add(s.draftTTL),
+		input.ReplaceActionID,
 	)
+}
+
+// GetAction 返回当前用户拥有的动作最新状态。
+func (s *LedgerService) GetAction(ctx context.Context, userID, actionID string) (domain.PendingAction, error) {
+	if !validUUID(userID) || !validUUID(actionID) {
+		return domain.PendingAction{}, fmt.Errorf("%w: user_id and action_id must be UUIDs", domain.ErrInvalidInput)
+	}
+	return s.repository.GetAction(ctx, userID, actionID, s.now().UTC())
+}
+
+// GetPendingAction 返回会话中当前有效的待确认动作，不存在时返回 nil。
+func (s *LedgerService) GetPendingAction(ctx context.Context, userID, conversationID string) (*domain.PendingAction, error) {
+	if !validUUID(userID) || !validUUID(conversationID) {
+		return nil, fmt.Errorf("%w: user_id and conversation_id must be UUIDs", domain.ErrInvalidInput)
+	}
+	return s.repository.GetPendingAction(ctx, userID, conversationID, s.now().UTC())
 }
 
 func (s *LedgerService) entryDraft(

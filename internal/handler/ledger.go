@@ -18,7 +18,9 @@ type LedgerService interface {
 	CreateManualEntry(ctx context.Context, input service.CreateManualEntryInput) (domain.PendingAction, error)
 	ConfirmAction(ctx context.Context, userID, actionID string) (domain.Confirmation, error)
 	CancelAction(ctx context.Context, userID, actionID string) (domain.PendingAction, error)
-	RequestEntryReversal(ctx context.Context, userID, conversationID, entryID string) (domain.PendingAction, error)
+	GetAction(ctx context.Context, userID, actionID string) (domain.PendingAction, error)
+	GetPendingAction(ctx context.Context, userID, conversationID string) (*domain.PendingAction, error)
+	RequestEntryReversalReplacing(ctx context.Context, userID, conversationID, entryID, replaceActionID string) (domain.PendingAction, error)
 	RequestEntryCorrection(ctx context.Context, input service.EntryCorrectionInput) (domain.PendingAction, error)
 	ListEntries(ctx context.Context, filter domain.LedgerFilter) ([]domain.LedgerEntry, error)
 	PeriodCategoryReport(ctx context.Context, userID string, period biztime.Period, reference time.Time) (domain.PeriodReport, error)
@@ -42,6 +44,7 @@ type createManualEntryRequest struct {
 	PaymentMethodID string    `json:"payment_method_id"`
 	OccurredAt      time.Time `json:"occurred_at"`
 	Note            string    `json:"note"`
+	ReplaceActionID string    `json:"replace_action_id"`
 }
 
 // CreateManualEntry stores a pending expense or income draft.
@@ -65,12 +68,43 @@ func (h *LedgerHandler) CreateManualEntry(c *gin.Context) {
 		PaymentMethodID: request.PaymentMethodID,
 		OccurredAt:      request.OccurredAt,
 		Note:            request.Note,
+		ReplaceActionID: request.ReplaceActionID,
 	})
 	if err != nil {
 		writeLedgerError(c, err)
 		return
 	}
 	response.OK(c, action)
+}
+
+// GetAction 返回当前用户指定动作的最新状态。
+func (h *LedgerHandler) GetAction(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
+	action, err := h.ledger.GetAction(c.Request.Context(), user.ID, c.Param("id"))
+	if err != nil {
+		writeLedgerError(c, err)
+		return
+	}
+	response.OK(c, action)
+}
+
+// GetPendingAction 返回会话中唯一有效的待确认动作，不存在时 action 为 null。
+func (h *LedgerHandler) GetPendingAction(c *gin.Context) {
+	user, ok := currentUser(c)
+	if !ok {
+		response.Fail(c, response.CodeUnauthorized, "")
+		return
+	}
+	action, err := h.ledger.GetPendingAction(c.Request.Context(), user.ID, c.Query("conversation_id"))
+	if err != nil {
+		writeLedgerError(c, err)
+		return
+	}
+	response.OK(c, gin.H{"action": action})
 }
 
 // ConfirmAction confirms a pending action. Repeated confirmation returns the
@@ -120,6 +154,10 @@ func writeLedgerError(c *gin.Context, err error) {
 		response.Fail(c, response.CodeActionNotCancellable, "")
 	case errors.Is(err, domain.ErrActionAlreadyPending):
 		response.Fail(c, response.CodeActionAlreadyPending, "")
+	case errors.Is(err, domain.ErrActionVersionConflict):
+		response.Fail(c, response.CodeActionVersionConflict, "")
+	case errors.Is(err, domain.ErrConversationNotFound):
+		response.Fail(c, response.CodeReferenceNotFound, "")
 	case errors.Is(err, domain.ErrLedgerInconsistent):
 		response.Fail(c, response.CodeLedgerInconsistent, "")
 	case errors.Is(err, domain.ErrEntryNotFound):

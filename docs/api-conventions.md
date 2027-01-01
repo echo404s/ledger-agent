@@ -43,6 +43,7 @@
 | 20003 | `CodeActionNotConfirmable` | 当前动作状态不允许确认 |
 | 20004 | `CodeActionNotCancellable` | 当前动作状态不允许取消 |
 | 20005 | `CodeActionAlreadyPending` | 当前会话已存在待确认动作 |
+| 20006 | `CodeActionVersionConflict` | 待替代动作已不是当前 pending，或已被确认、取消、过期、替代 |
 | 30001 | `CodeLedgerInconsistent` | 已确认动作缺少对应流水，数据不一致 |
 | 30002 | `CodeEntryNotFound` | 要冲正或更正的流水不存在，或不属于当前用户 |
 | 30003 | `CodeEntryAlreadyReversed` | 该流水已经被冲正，不能再次冲正或更正 |
