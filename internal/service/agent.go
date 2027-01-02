@@ -225,7 +225,7 @@ func (s *AgentService) Run(ctx context.Context, input AgentRunInput) (AgentRunRe
 			return result, fmt.Errorf("%w：本轮调用后总数将超过上限 %d", ErrToolCallLimitExceeded, s.config.MaxTotalToolCalls)
 		}
 
-		toolResults := s.dispatchToolCalls(ctx, input.UserID, input.ConversationID, assistant.ToolCalls)
+		toolResults := s.dispatchToolCalls(ctx, input.UserID, input.ConversationID, history, assistant.ToolCalls)
 		for index, toolResult := range toolResults {
 			history = append(history, llm.Message{
 				Role:       llm.RoleTool,

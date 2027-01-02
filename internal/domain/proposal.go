@@ -26,6 +26,7 @@ type TransactionProposalArguments struct {
 	PaymentMethodCode string `json:"payment_method_code,omitempty"`
 	OccurredAt        string `json:"occurred_at,omitempty"`
 	DateText          string `json:"date_text,omitempty"`
+	TimeHint          string `json:"time_hint,omitempty"`
 	Note              string `json:"note,omitempty"`
 }
 
@@ -42,6 +43,7 @@ type NormalizedTransactionProposal struct {
 	PaymentMethodCode      string    `json:"payment_method_code,omitempty"`
 	PaymentMethodName      string    `json:"payment_method_name,omitempty"`
 	OccurredAt             time.Time `json:"occurred_at,omitempty"`
+	TimeHint               string    `json:"time_hint,omitempty"`
 	DateText               string    `json:"date_text,omitempty"`
 	DateNeedsClarification bool      `json:"date_needs_clarification,omitempty"`
 	Note                   string    `json:"note,omitempty"`
