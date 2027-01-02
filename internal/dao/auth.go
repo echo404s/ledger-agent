@@ -80,6 +80,7 @@ func (p *Postgres) CreateUserWithDefaults(ctx context.Context, username, passwor
 			{ID: uuid.NewString(), UserID: user.ID, Code: "alipay", Name: "支付宝"},
 			{ID: uuid.NewString(), UserID: user.ID, Code: "bank_card", Name: "银行卡"},
 			{ID: uuid.NewString(), UserID: user.ID, Code: "cash", Name: "现金"},
+			{ID: uuid.NewString(), UserID: user.ID, Code: "unspecified", Name: "未指定"},
 		}
 		if err := tx.Create(&payments).Error; err != nil {
 			return fmt.Errorf("create payment methods through GORM: %w", err)

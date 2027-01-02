@@ -14,6 +14,7 @@ import (
 const (
 	defaultExpenseCategoryCode = "other_expense"
 	defaultIncomeCategoryCode  = "other_income"
+	incomeNeutralPaymentCode   = "unspecified"
 	maxProposalNoteRunes       = 500
 	maxProposalDateTextRunes   = 100
 )
@@ -64,7 +65,7 @@ func (n *TransactionProposalNormalizer) NormalizeAt(
 	decision.Draft.EntryType = n.normalizeEntryType(args.EntryType, decision.Draft.EntryType, &decision)
 	n.normalizeCategory(args.CategoryCode, metadata, base != nil, &decision)
 	n.normalizePaymentMethod(args.PaymentMethodCode, metadata, base != nil, &decision)
-	n.normalizeOccurredAt(args.OccurredAt, args.DateText, reference, &decision)
+	n.normalizeOccurredAt(args.OccurredAt, args.DateText, args.TimeHint, reference, &decision)
 	n.normalizeAmount(args.Amount, &decision)
 	n.normalizeNote(args.Note, &decision)
 
@@ -166,6 +167,16 @@ func (n *TransactionProposalNormalizer) normalizePaymentMethod(raw string, metad
 		}
 		clearPaymentMethod(&decision.Draft)
 	}
+	// 收入未说明渠道时不继承消费默认方式，使用中性“未指定”。
+	if decision.Draft.EntryType == domain.EntryIncome {
+		if option, ok := findPaymentOption(metadata.PaymentMethods, incomeNeutralPaymentCode); ok {
+			setPaymentMethod(&decision.Draft, option)
+			addDefaultApplied(decision, "payment_method_code")
+			return
+		}
+		addMissingField(decision, "payment_method_code")
+		return
+	}
 	for _, option := range metadata.PaymentMethods {
 		if option.Default {
 			setPaymentMethod(&decision.Draft, option)
@@ -176,7 +187,22 @@ func (n *TransactionProposalNormalizer) normalizePaymentMethod(raw string, metad
 	addMissingField(decision, "payment_method_code")
 }
 
-func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText string, reference time.Time, decision *domain.TransactionProposalDecision) {
+const (
+	timeHintExact       = "exact"
+	timeHintUnspecified = "unspecified"
+	timeHintMorning     = "morning"
+	timeHintNoon        = "noon"
+	timeHintAfternoon   = "afternoon"
+	timeHintEvening     = "evening"
+	timeHintNight       = "night"
+)
+
+func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText, rawHint string, reference time.Time, decision *domain.TransactionProposalDecision) {
+	hint := strings.ToLower(strings.TrimSpace(rawHint))
+	if !validTimeHint(hint) {
+		addInvalidField(decision, "time_hint", "invalid_time_hint", "time_hint 必须是 exact、unspecified、morning、noon、afternoon、evening 或 night")
+		return
+	}
 	raw = strings.TrimSpace(raw)
 	if raw != "" {
 		parsed, err := time.Parse(time.RFC3339Nano, raw)
@@ -184,7 +210,21 @@ func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText string
 			addInvalidField(decision, "occurred_at", "invalid_occurred_at", "occurred_at 必须是带时区的 RFC3339 时间")
 			return
 		}
-		decision.Draft.OccurredAt = parsed
+		if hint == "" {
+			if decision.Draft.TimeHint != "" && decision.Draft.TimeHint != timeHintExact {
+				hint = decision.Draft.TimeHint
+			} else {
+				local := parsed.In(n.clock.Location())
+				if local.Hour() == 0 && local.Minute() == 0 && local.Second() == 0 && local.Nanosecond() == 0 {
+					// 兼容旧模型把“只有日期”错误编码成当天零点的情况，统一按日期锚点中午处理。
+					hint = timeHintUnspecified
+				} else {
+					hint = timeHintExact
+				}
+			}
+		}
+		decision.Draft.OccurredAt = applyTimeHint(parsed, hint, n.clock.Location())
+		decision.Draft.TimeHint = hint
 		decision.Draft.DateText = ""
 		decision.Draft.DateNeedsClarification = false
 		return
@@ -198,6 +238,10 @@ func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText string
 		decision.Draft.OccurredAt = time.Time{}
 		decision.Draft.DateText = dateText
 		decision.Draft.DateNeedsClarification = true
+		if hint == "" {
+			hint = timeHintUnspecified
+		}
+		decision.Draft.TimeHint = hint
 		addMissingField(decision, "occurred_at")
 		return
 	}
@@ -207,10 +251,41 @@ func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText string
 	}
 	if decision.Draft.OccurredAt.IsZero() {
 		decision.Draft.OccurredAt = reference.In(n.clock.Location())
+		decision.Draft.TimeHint = timeHintExact
 		decision.Draft.DateText = ""
 		decision.Draft.DateNeedsClarification = false
 		addDefaultApplied(decision, "occurred_at")
 	}
+}
+
+func validTimeHint(hint string) bool {
+	switch hint {
+	case "", timeHintExact, timeHintUnspecified, timeHintMorning, timeHintNoon, timeHintAfternoon, timeHintEvening, timeHintNight:
+		return true
+	default:
+		return false
+	}
+}
+
+func applyTimeHint(parsed time.Time, hint string, location *time.Location) time.Time {
+	if hint == timeHintExact {
+		return parsed
+	}
+	hour := 12
+	switch hint {
+	case timeHintMorning:
+		hour = 8
+	case timeHintNoon:
+		hour = 12
+	case timeHintAfternoon:
+		hour = 15
+	case timeHintEvening:
+		hour = 18
+	case timeHintNight:
+		hour = 21
+	}
+	local := parsed.In(location)
+	return time.Date(local.Year(), local.Month(), local.Day(), hour, 0, 0, 0, location)
 }
 
 func (n *TransactionProposalNormalizer) normalizeAmount(raw string, decision *domain.TransactionProposalDecision) {

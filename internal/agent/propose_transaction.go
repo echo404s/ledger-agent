@@ -41,6 +41,11 @@ var proposeTransactionSchema = json.RawMessage(`{
 			"maxLength":100,
 			"description":"用户提到日期但无法确定具体自然日时，保存其原始模糊表达，例如“上周五”“月底”“前几天”；此时不要填写 occurred_at。日期已明确换算时省略本字段。"
 		},
+		"time_hint":{
+			"type":"string",
+			"enum":["exact","unspecified","morning","noon","afternoon","evening","night"],
+			"description":"时间精度提示。用户给出具体时分时用 exact；只确定日期、未给时段时用 unspecified；只说早上/中午/下午/晚上/深夜时分别用 morning/noon/afternoon/evening/night。后端会统一映射锚点：08:00/12:00/15:00/18:00/21:00，只有日期用 12:00。"
+		},
 		"note":{
 			"type":"string",
 			"maxLength":500,
@@ -66,7 +71,7 @@ func (*ProposeTransactionTool) Name() string {
 
 // Description 返回给模型的工具用途说明。
 func (*ProposeTransactionTool) Description() string {
-	return "根据用户的自然语言生成一笔收入或支出的待确认草稿。只负责提出交易，不代表已经入账；不能确认支付，也不能直接修改或删除流水。缺少金额时不要猜测，可以省略 amount 调用本工具以获得追问结果。"
+	return "根据用户的自然语言生成一笔真实收入或消费支出的待确认草稿。只负责提出交易，不代表已经入账；不能确认支付，也不能直接修改或删除流水。借款、还款、垫付、报销、AA 回款、账户间转账不属于普通收支，没有确认记账口径前不要调用本工具。缺少金额时不要猜测，可以省略 amount 以获得追问结果。"
 }
 
 // Parameters 返回参数 JSON Schema 的副本。

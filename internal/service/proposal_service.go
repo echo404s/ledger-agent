@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/echo404/ledger-agent/internal/domain"
@@ -74,8 +75,26 @@ func (s *TransactionProposalService) Propose(
 	conversationID string,
 	args domain.TransactionProposalArguments,
 ) (domain.TransactionProposalResult, error) {
+	return s.ProposeWithMessage(ctx, userID, conversationID, args, "")
+}
+
+// ProposeWithMessage 在归一化前检查用户原始表达，对不属于普通收支的请求先追问口径。
+func (s *TransactionProposalService) ProposeWithMessage(
+	ctx context.Context,
+	userID string,
+	conversationID string,
+	args domain.TransactionProposalArguments,
+	userMessage string,
+) (domain.TransactionProposalResult, error) {
 	if !validUUID(userID) || !validUUID(conversationID) {
 		return domain.TransactionProposalResult{}, fmt.Errorf("%w：user_id 和 conversation_id 必须是 UUID", domain.ErrInvalidInput)
+	}
+	if question, blocked := nonConsumptionClarification(userMessage); blocked {
+		return domain.TransactionProposalResult{
+			OK:       true,
+			Status:   domain.ProposalNeedsClarification,
+			Question: question,
+		}, nil
 	}
 	now := s.now().UTC()
 	activeDraft, err := s.repository.GetActiveDraft(ctx, userID, conversationID, now)
@@ -147,4 +166,30 @@ func (s *TransactionProposalService) Propose(
 	default:
 		return domain.TransactionProposalResult{}, fmt.Errorf("交易提议状态无效：%q", decision.Status)
 	}
+}
+
+// nonConsumptionClarification 对借款、垫付、报销、还款、转账和 AA 回款进行保守拦截。
+// 这里只判断高风险原始表达，不根据模型生成的 note 猜测，避免模型漏写或改写备注后绕过。
+func nonConsumptionClarification(text string) (string, bool) {
+	normalized := strings.ToLower(strings.TrimSpace(text))
+	if normalized == "" {
+		return "", false
+	}
+	if strings.Contains(normalized, "aa") && containsAny(normalized, "付", "转", "回款", "垫") {
+		return "这笔涉及 AA 或垫付回款。请确认是按总额分别记录支出与回款，还是只记录个人净支出；确认口径前不会生成待确认草稿。", true
+	}
+	keywords := []string{"借给", "借出", "借钱给", "向朋友借", "向别人借", "垫付", "代付", "代垫", "报销", "还款", "还信用卡", "信用卡还款", "提现", "转到微信", "转到支付宝", "转到银行卡", "从银行卡转", "从微信转"}
+	if containsAny(normalized, keywords...) {
+		return "这属于借款、还款、报销、垫付或账户转账，不是普通消费收支。当前版本不能直接按支出或收入记录；如果确实希望按普通其他支出或其他收入记账，请明确说明。", true
+	}
+	return "", false
+}
+
+func containsAny(text string, values ...string) bool {
+	for _, value := range values {
+		if strings.Contains(text, value) {
+			return true
+		}
+	}
+	return false
 }
