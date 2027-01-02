@@ -250,8 +250,14 @@ func (n *TransactionProposalNormalizer) normalizeOccurredAt(raw, dateText, rawHi
 		return
 	}
 	if decision.Draft.OccurredAt.IsZero() {
-		decision.Draft.OccurredAt = reference.In(n.clock.Location())
-		decision.Draft.TimeHint = timeHintExact
+		if hint != "" && hint != timeHintExact {
+			// 没有日期但存在明确时段时，使用业务时区的当天日期并应用统一锚点。
+			decision.Draft.OccurredAt = applyTimeHint(reference, hint, n.clock.Location())
+			decision.Draft.TimeHint = hint
+		} else {
+			decision.Draft.OccurredAt = reference.In(n.clock.Location())
+			decision.Draft.TimeHint = timeHintExact
+		}
 		decision.Draft.DateText = ""
 		decision.Draft.DateNeedsClarification = false
 		addDefaultApplied(decision, "occurred_at")
