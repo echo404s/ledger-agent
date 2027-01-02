@@ -176,6 +176,7 @@ type LedgerFilter struct {
 // CategoryAggregate is a signed net total for one category in a time range.
 type CategoryAggregate struct {
 	CategoryID   string    `json:"category_id"`
+	CategoryCode string    `json:"category_code"`
 	CategoryName string    `json:"category_name"`
 	CategoryKind EntryType `json:"category_kind"`
 	AmountMinor  int64     `json:"amount_minor"`

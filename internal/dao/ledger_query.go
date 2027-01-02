@@ -52,6 +52,7 @@ func (p *Postgres) ListEntries(ctx context.Context, filter domain.LedgerFilter) 
 
 type categoryAggregateRow struct {
 	CategoryID   string `gorm:"column:category_id"`
+	CategoryCode string `gorm:"column:category_code"`
 	CategoryName string `gorm:"column:category_name"`
 	CategoryKind string `gorm:"column:category_kind"`
 	AmountMinor  int64  `gorm:"column:amount_minor"`
@@ -67,13 +68,14 @@ func (p *Postgres) AggregateByCategory(ctx context.Context, userID string, start
 		Table("ledger_entries AS le").
 		Select(`
 			le.category_id::text AS category_id,
+			c.code AS category_code,
 			c.name AS category_name,
 			c.kind AS category_kind,
 			SUM(le.amount_minor)::bigint AS amount_minor,
 			COUNT(*)::bigint AS entry_count`).
 		Joins("JOIN categories AS c ON c.id = le.category_id AND c.user_id = le.user_id").
 		Where("le.user_id = ? AND le.occurred_at >= ? AND le.occurred_at < ?", userID, start.UTC(), end.UTC()).
-		Group("le.category_id, c.name, c.kind").
+		Group("le.category_id, c.code, c.name, c.kind").
 		Order("c.kind ASC, c.name ASC, le.category_id ASC").
 		Scan(&rows).Error; err != nil {
 		return nil, fmt.Errorf("aggregate ledger entries through GORM: %w", err)
@@ -82,6 +84,7 @@ func (p *Postgres) AggregateByCategory(ctx context.Context, userID string, start
 	for i, row := range rows {
 		aggregates[i] = domain.CategoryAggregate{
 			CategoryID:   row.CategoryID,
+			CategoryCode: row.CategoryCode,
 			CategoryName: row.CategoryName,
 			CategoryKind: domain.EntryType(row.CategoryKind),
 			AmountMinor:  row.AmountMinor,

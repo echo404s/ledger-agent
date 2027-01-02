@@ -119,6 +119,10 @@ func (s *AgentService) dispatchToolCalls(ctx context.Context, userID, conversati
 			results[index] = s.dispatchWriteProposal(ctx, userID, conversationID, call, registered, userMessage)
 			continue
 		}
+		if exists && call.Name == agent.ToolNameQuerySpending {
+			results[index] = s.dispatchQuerySpending(ctx, userID, call, registered)
+			continue
+		}
 		results[index] = s.dispatcher.Dispatch(ctx, call)
 	}
 	return results
@@ -211,6 +215,7 @@ func agentSystemPrompt(now time.Time, draft *domain.ConversationDraft, location 
 	builder.WriteString("用户只说“上周”“月底”“前几天”等无法确定具体日期的表达时，不要猜测或填写 occurred_at，应把原话放入 date_text；")
 	builder.WriteString("用户完全没提日期时，occurred_at 与 date_text 都省略，由后端按业务时区使用当前时间。")
 	builder.WriteString("分类口径：餐饮包括堂食、外卖、咖啡饮品和日常食品采购；购物包括衣物、数码、日用品等非食品商品；其他支出只用于确实无法归类的真实消费，不能用来兜底借款、还款或转账。")
+	builder.WriteString("当用户询问今天、昨天、本周、上周、本月或上月花了多少，或询问某支出分类的消费统计时，必须先调用 query_spending，不能根据对话历史或记忆猜测金额。回答必须以工具返回的 total_expense、categories 和周期边界为准；categories 为空时明确说明该周期没有支出记录。")
 	builder.WriteString("工具返回 needs_clarification 时，只向用户提出其中的问题，可以说明已记录部分信息但尚未生成待确认账单，绝不能声称已经生成待确认草稿或已经入账。")
 	builder.WriteString("工具返回 pending_confirmation 时，告知用户已生成待确认草稿并请其确认，绝不能声称已经入账。")
 	builder.WriteString("不要编造分类、支付方式、时间或备注。当前业务时区：")

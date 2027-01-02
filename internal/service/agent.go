@@ -10,6 +10,7 @@ import (
 
 	"github.com/echo404/ledger-agent/internal/agent"
 	"github.com/echo404/ledger-agent/internal/biztime"
+	"github.com/echo404/ledger-agent/internal/domain"
 	"github.com/echo404/ledger-agent/internal/llm"
 )
 
@@ -97,7 +98,13 @@ type AgentService struct {
 	config        AgentConfig
 	proposals     *TransactionProposalService
 	conversations AgentConversationRepository
+	queries       SpendingQueryService
 	location      *time.Location
+}
+
+// SpendingQueryService 是 query_spending 依赖的确定性统计能力。
+type SpendingQueryService interface {
+	QuerySpending(ctx context.Context, userID string, period biztime.Period, categoryCode string) (domain.SpendingSummary, error)
 }
 
 // AgentOption 为 AgentService 注入可选的写提议与会话能力。
@@ -125,6 +132,17 @@ func WithBusinessClock(clock *biztime.Clock) AgentOption {
 			return fmt.Errorf("配置 Agent 业务时区失败：业务时钟不能为空")
 		}
 		service.location = clock.Location()
+		return nil
+	}
+}
+
+// WithSpendingQuerySupport 注入 query_spending 所需的确定性报表服务。
+func WithSpendingQuerySupport(queries SpendingQueryService) AgentOption {
+	return func(service *AgentService) error {
+		if queries == nil {
+			return fmt.Errorf("启用支出查询支持失败：统计服务不能为空")
+		}
+		service.queries = queries
 		return nil
 	}
 }

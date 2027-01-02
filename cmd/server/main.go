@@ -66,6 +66,9 @@ func run(configPath string) error {
 	if err := toolRegistry.Register(agent.NewProposeTransactionTool()); err != nil {
 		return fmt.Errorf("register propose_transaction tool: %w", err)
 	}
+	if err := toolRegistry.Register(agent.NewQuerySpendingTool()); err != nil {
+		return fmt.Errorf("register query_spending tool: %w", err)
+	}
 	toolDispatcher, err := agent.NewDispatcher(toolRegistry, agent.DefaultDispatcherConfig())
 	if err != nil {
 		return fmt.Errorf("create tool dispatcher: %w", err)
@@ -102,6 +105,7 @@ func run(configPath string) error {
 	if err != nil {
 		return fmt.Errorf("create transaction proposal service: %w", err)
 	}
+	ledgerService := service.NewLedgerService(postgres, clock, 24*time.Hour)
 	agentService, err := service.NewAgentService(
 		modelClient,
 		toolRegistry,
@@ -109,6 +113,7 @@ func run(configPath string) error {
 		service.DefaultAgentConfig(),
 		service.WithProposalSupport(proposalService, postgres),
 		service.WithBusinessClock(clock),
+		service.WithSpendingQuerySupport(ledgerService),
 	)
 	if err != nil {
 		return fmt.Errorf("create agent service: %w", err)
@@ -116,7 +121,7 @@ func run(configPath string) error {
 
 	services := &application{
 		healthService: service.NewHealthService(postgres, cfg.Database.HealthTimeout),
-		ledgerService: service.NewLedgerService(postgres, clock, 24*time.Hour),
+		ledgerService: ledgerService,
 		authService:   service.NewAuthService(postgres, cfg.Auth.SessionTTL),
 		agentService:  agentService,
 	}

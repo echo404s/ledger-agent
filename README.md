@@ -4,7 +4,7 @@
 
 详细产品边界见 [docs/product-scope.md](docs/product-scope.md)。
 
-> 当前进度：手机端已接入智能记账输入与模型故障手动兜底。模型客户端、只读工具调度、有限轮次 Agent Loop、`propose_transaction` 写提议、默认值、缺字段追问、会话消息与澄清草稿持久化均已接通；模型只生成待确认草稿，不会直接入账，模型不可用时仍可手动记账并确认或取消已有草稿。
+> 当前进度：手机端已接入智能记账输入与模型故障手动兜底。模型客户端、只读工具调度、有限轮次 Agent Loop、`propose_transaction` 写提议、默认值、缺字段追问、会话消息与澄清草稿持久化均已接通，并支持 `query_spending` 按周期和支出分类查询确定性统计；模型只生成待确认草稿，不会直接入账，模型不可用时仍可手动记账并确认或取消已有草稿。
 
 ## 一条命令启动
 
@@ -130,13 +130,14 @@ llm:
 
 开发、测试、生产和 Compose 模板默认使用 `provider: deepseek`，其中的 `REPLACE_WITH_DEEPSEEK_API_KEY` 必须在调用真实模型前替换。需要完全离线开发时可显式改为 `provider: fake` 并清空 `api_key`；生产环境仍禁止 fake。配置加载阶段会拒绝未知 provider、非正数 `request_timeout`、越界 `max_response_bytes`、缺少 Key 或 URL 非法的 DeepSeek 配置，以及生产环境使用 `fake` 的组合。
 
-应用组合根 `cmd/server/main.go` 通过 `newModelClient` 根据 `llm.provider` 构造 `deepseek.Client` 或 `fake.Client`，再以 `llm.Client` 接口注入 `service.AgentService`。组合根同时注册 `propose_transaction`，构造交易提议归一化服务、持久化提议服务与只读工具调度器，并通过 `WithProposalSupport` 注入 AgentService。未获得真实 API Key 时不影响登录、手动记账、查账和更正。
+应用组合根 `cmd/server/main.go` 通过 `newModelClient` 根据 `llm.provider` 构造 `deepseek.Client` 或 `fake.Client`，再以 `llm.Client` 接口注入 `service.AgentService`。组合根同时注册 `propose_transaction` 与 `query_spending`，构造交易提议归一化服务、持久化提议服务与只读工具调度器，并通过 `WithProposalSupport` 和 `WithSpendingQuerySupport` 注入 AgentService。未获得真实 API Key 时不影响登录、手动记账、查账和更正。
 
 Agent 当前能力：
 
 - `AgentService.Run`：有限轮次执行模型调用，只读工具通过 `Dispatcher`，写提议通过应用层路由，不交给只读 Dispatcher。
 - `AgentService.ContinueConversation`：加载最近 20 条完整会话消息和活动澄清草稿，幂等保存用户消息，成功运行后持久化 Assistant、Tool Calls、Tool 结果与最终回复。
 - `propose_transaction`：模型只传业务 code 和金额字符串；后端解析当前用户分类与支付方式，应用默认值。缺金额时返回 `needs_clarification` 并保存 `conversation_drafts`，不创建 `pending_actions`。日期处理区分三种情况：未提日期时默认当前业务时间；可确定换算时传带时区 RFC3339 `occurred_at`；提到“上周”“月底”等模糊日期时改传 `date_text`，后端保存歧义并追问具体日期，后续补充金额不会丢失该追问。信息完整时只创建待确认动作，不写 `ledger_entries`。
+- `query_spending`：只读工具，支持 `today`、`yesterday`、`this_week`、`last_week`、`this_month`、`last_month` 六个自然周期和可选支出分类 `category_code`。模型只提交周期与分类枚举，后端按用户业务时区解析边界并注入当前登录用户，直接调用 `LedgerService.QuerySpending` 复用现有分类聚合；退款、冲正和替换流水按带符号净额抵消。结果返回整数分、格式化金额、笔数、分类明细和周期起止时间，不写任何账本或待确认记录。
 - 多轮追问可跨请求、跨进程恢复：用户补充金额后合并已有草稿，字段完整时在一个事务中完成草稿并创建唯一待确认动作。
 - 当前仅提供服务层会话入口，尚未新增公开聊天 HTTP API 或手机聊天页面。
 
