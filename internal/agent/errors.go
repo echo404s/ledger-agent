@@ -22,6 +22,8 @@ const (
 	ToolErrorProposalRejected ToolErrorCode = "proposal_rejected"
 	// ToolErrorProposalUnavailable 表示写提议处理器或运行上下文尚未接入。
 	ToolErrorProposalUnavailable ToolErrorCode = "proposal_unavailable"
+	// ToolErrorQueryUnavailable 表示需要用户上下文的只读查询服务尚未接入。
+	ToolErrorQueryUnavailable ToolErrorCode = "query_unavailable"
 )
 
 var (
@@ -39,6 +41,8 @@ var (
 	ErrToolNotFound = errors.New("工具不存在")
 	// ErrWriteProposalNotExecutable 表示写提议工具必须由应用服务处理，不能直接执行。
 	ErrWriteProposalNotExecutable = errors.New("写提议工具不能直接执行")
+	// ErrContextualToolNotExecutable 表示需要当前用户上下文的工具必须由 AgentService 路由执行。
+	ErrContextualToolNotExecutable = errors.New("需要用户上下文的工具不能由通用调度器直接执行")
 )
 
 // ArgumentError 保存参数校验失败的位置和原因，位置采用 JSON Pointer 形式。
